@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -413,6 +414,23 @@ class AgentMeshMessageRepository(BaseRepository):
             )
         return {UUID(str(row["session_id"])): int(row["n"]) for row in rows}
 
+    @asynccontextmanager
+    async def escalation_lock(self, *, tenant_id: str = DEFAULT_TENANT_ID) -> AsyncIterator[bool]:
+        """Non-blocking Postgres advisory lock so multi-replica deploys do not duplicate DMs."""
+        if self._db.pool is None:
+            raise PoolNotConnectedError
+        digest = hashlib.blake2b(
+            f"agent_mesh_escalation:{tenant_id}".encode(), digest_size=8
+        ).digest()
+        lock_key = int.from_bytes(digest, "big") & 0x7FFFFFFFFFFFFFFF
+        async with self._db.pool.acquire() as conn:
+            acquired = bool(await conn.fetchval("SELECT pg_try_advisory_lock($1)", lock_key))
+            try:
+                yield acquired
+            finally:
+                if acquired:
+                    await conn.fetchval("SELECT pg_advisory_unlock($1)", lock_key)
+
     async def list_pending_slack_deliveries(
         self, *, tenant_id: str = DEFAULT_TENANT_ID
     ) -> list[dict]:
@@ -447,7 +465,8 @@ class AgentMeshMessageRepository(BaseRepository):
     ) -> dict | None:
         sql = (
             "UPDATE agent_mesh_deliveries SET status = 'delivered', delivered_at = $2, "
-            "via = 'slack', slack_message_ts = $3 WHERE id = $1 AND tenant_id = $4 RETURNING *"
+            "via = 'slack', slack_message_ts = $3 "
+            "WHERE id = $1 AND tenant_id = $4 AND status IN ('pending', 'dispatched') RETURNING *"
         )
         return await self._one(
             sql, delivery_id, delivered_at, slack_message_ts, tenant_id, tenant_id=tenant_id
@@ -462,7 +481,7 @@ class AgentMeshMessageRepository(BaseRepository):
     ) -> dict | None:
         sql = (
             "UPDATE agent_mesh_deliveries SET status = 'failed', detail = $2 "
-            "WHERE id = $1 AND tenant_id = $3 RETURNING *"
+            "WHERE id = $1 AND tenant_id = $3 AND status IN ('pending', 'dispatched') RETURNING *"
         )
         return await self._one(sql, delivery_id, detail, tenant_id, tenant_id=tenant_id)
 

@@ -11,6 +11,10 @@ logger = structlog.get_logger(__name__)
 _BODY_LIMIT = 2500
 
 
+def _escape_mrkdwn(value: str) -> str:
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def mesh_dm_blocks(
     *,
     message: dict[str, Any],
@@ -19,8 +23,9 @@ def mesh_dm_blocks(
     message_id: str,
 ) -> list[dict[str, Any]]:
     """Section plus a Reply button. ``reason`` is chosen by the caller."""
-    body = str(message["body"])[:_BODY_LIMIT]
-    text = f"*{sender_name}* sent a *{message['kind']}* {reason}\n{body}"
+    who = _escape_mrkdwn(sender_name.strip() or "Someone")
+    body = _escape_mrkdwn(str(message["body"])[:_BODY_LIMIT])
+    text = f"*{who}* sent a *{message['kind']}* {_escape_mrkdwn(reason)}\n{body}"
     return [
         {"type": "section", "text": {"type": "mrkdwn", "text": text}},
         {
@@ -37,18 +42,14 @@ def mesh_dm_blocks(
     ]
 
 
-async def post_mesh_dm(
+async def post_mesh_dm_with_status(
     slack_client: Any,
     *,
     email: str,
     blocks: list[dict[str, Any]],
     text: str,
-) -> str | None:
-    """DM ``blocks`` to ``email``. Returns the Slack message ts.
-
-    Every early return logs a warning, matching
-    ``_post_question_to_slack``.
-    """
+) -> tuple[str | None, bool]:
+    """DM ``blocks`` to ``email``. Returns ``(ts, user_not_found)`` in a single lookup."""
     user_id = await slack_client.lookup_user_by_email(email)
     if not user_id:
         logger.warning(
@@ -56,7 +57,7 @@ async def post_mesh_dm(
             reason="lookup_user_by_email_returned_none",
             email=email,
         )
-        return None
+        return None, True
     channel = await slack_client.open_dm(user_id)
     if not channel:
         logger.warning(
@@ -65,12 +66,12 @@ async def post_mesh_dm(
             email=email,
             slack_user_id=user_id,
         )
-        return None
+        return None, False
     resp = await slack_client.post_blocks(channel=channel, text=text, blocks=blocks)
     if isinstance(resp, dict):
         ts = resp.get("ts")
         if ts:
-            return str(ts)
+            return str(ts), False
         logger.warning(
             "agent_mesh.slack_dm_skipped",
             reason="post_blocks_response_missing_ts",
@@ -79,7 +80,7 @@ async def post_mesh_dm(
             channel=channel,
             resp_keys=sorted(resp.keys()),
         )
-        return None
+        return None, False
     logger.warning(
         "agent_mesh.slack_dm_skipped",
         reason="post_blocks_returned_non_dict",
@@ -88,4 +89,18 @@ async def post_mesh_dm(
         channel=channel,
         resp_type=type(resp).__name__,
     )
-    return None
+    return None, False
+
+
+async def post_mesh_dm(
+    slack_client: Any,
+    *,
+    email: str,
+    blocks: list[dict[str, Any]],
+    text: str,
+) -> str | None:
+    """DM ``blocks`` to ``email``. Returns the Slack message ts."""
+    ts, _unresolved = await post_mesh_dm_with_status(
+        slack_client, email=email, blocks=blocks, text=text
+    )
+    return ts

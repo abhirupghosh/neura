@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import structlog
 
-from neura.mesh.slack import mesh_dm_blocks, post_mesh_dm
+from neura.mesh.slack import mesh_dm_blocks, post_mesh_dm_with_status
 
 logger = structlog.get_logger(__name__)
 
@@ -36,9 +37,12 @@ def _field(row: Any, key: str) -> Any:
 def _reason(row: dict[str, Any], *, escalation: bool) -> str:
     if not escalation:
         return "to you"
-    tool = row.get("session_tool") or ""
-    repo = row.get("session_repo") or ""
-    return f"to your {tool} session on {repo} (not delivered yet)"
+    tool = (row.get("session_tool") or "").strip()
+    repo = (row.get("session_repo") or "").strip()
+    target = f"your {tool} session" if tool else "your session"
+    if repo:
+        target = f"{target} on {repo}"
+    return f"to {target} (not delivered yet)"
 
 
 async def _load_user(cache: dict[str, Any], user_repo: Any, user_id: str) -> Any:
@@ -61,7 +65,7 @@ async def _post(
     if not isinstance(email, str) or not email:
         return None, True
     sender = await _load_user(cache, user_repo, row["from_user_id"])
-    sender_name = _field(sender, "name") or ""
+    sender_name = _field(sender, "name") or "Someone"
     reason = _reason(row, escalation=escalation)
     blocks = mesh_dm_blocks(
         message=row,
@@ -71,7 +75,7 @@ async def _post(
     )
     text = f"{sender_name} sent a {row['kind']} {reason}"
     try:
-        ts = await post_mesh_dm(slack_client, email=email, blocks=blocks, text=text)
+        return await post_mesh_dm_with_status(slack_client, email=email, blocks=blocks, text=text)
     except Exception as exc:  # noqa: BLE001 — one bad post must not stop the tick
         logger.warning(
             "agent_mesh.slack_dm_failed",
@@ -79,10 +83,6 @@ async def _post(
             error=f"{type(exc).__name__}: {exc}",
         )
         return None, False
-    if ts:
-        return ts, False
-    slack_user = await slack_client.lookup_user_by_email(email)
-    return None, not slack_user
 
 
 async def run_escalation_tick(
@@ -91,7 +91,24 @@ async def run_escalation_tick(
     slack_client: Any,
     now: datetime | None = None,
 ) -> dict[str, int]:
-    """Deliver pending Slack DMs, escalate stuck wake/hook rows, expire old ones."""
+    """Expire stale deliveries, deliver pending Slack DMs, and escalate stuck wake/hook rows."""
+    lock_cm = repo.escalation_lock() if callable(getattr(repo, "escalation_lock", None)) else None
+    if lock_cm is not None:
+        async with lock_cm as acquired:
+            if not acquired:
+                return {"delivered": 0, "failed": 0, "escalated": 0, "expired": 0}
+            return await _run_escalation_tick_locked(repo, user_repo, slack_client, now=now)
+    with nullcontext():
+        return await _run_escalation_tick_locked(repo, user_repo, slack_client, now=now)
+
+
+async def _run_escalation_tick_locked(
+    repo: Any,
+    user_repo: Any,
+    slack_client: Any,
+    *,
+    now: datetime | None = None,
+) -> dict[str, int]:
     current = now or datetime.now(UTC)
     if current.tzinfo is None:
         current = current.replace(tzinfo=UTC)
@@ -99,6 +116,11 @@ async def run_escalation_tick(
     expire_before = current - _EXPIRE_AFTER
     cache: dict[str, Any] = {}
     delivered = failed = escalated = 0
+
+    # Expire old deliveries FIRST so >7d pending Slack deliveries expire instead of posting.
+    expired = await repo.expire_open_deliveries(expire_before)
+    if expired:
+        logger.info("agent_mesh.expired", count=expired)
 
     for row in await repo.list_pending_slack_deliveries():
         ts, unresolved = await _post(
@@ -138,7 +160,7 @@ async def run_escalation_tick(
         dnd = _aware(row.get("dnd_until"))
         if dnd is not None and dnd > current:
             continue
-        ts, _unresolved = await _post(
+        ts, unresolved = await _post(
             row,
             user_repo=user_repo,
             slack_client=slack_client,
@@ -150,7 +172,11 @@ async def run_escalation_tick(
                 "agent_mesh.escalation_not_sent",
                 delivery_id=str(row["delivery_id"]),
                 recipient_user_id=row["recipient_user_id"],
+                unresolved=unresolved,
             )
+            if unresolved:
+                # Prevent 60s retry spam over 7 days when recipient has no Slack account.
+                await repo.mark_escalated(row["delivery_id"], current)
             continue
         await repo.mark_escalated(row["delivery_id"], current)
         escalated += 1
@@ -160,9 +186,6 @@ async def run_escalation_tick(
             message_id=str(row["message_id"]),
         )
 
-    expired = await repo.expire_open_deliveries(expire_before)
-    if expired:
-        logger.info("agent_mesh.expired", count=expired)
     return {
         "delivered": delivered,
         "failed": failed,

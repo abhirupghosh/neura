@@ -84,7 +84,7 @@ class _MeshRepo:
 def _app(repo: _MeshRepo, *, opener: Any | None = None) -> FastAPI:
     app = FastAPI()
     app.state.ctx = SimpleNamespace(
-        db_pool=object(),
+        db_pool=SimpleNamespace(pool=object()),
         user_repo=SimpleNamespace(),
         claim_repo=SimpleNamespace(),
         user_identity_link_repo=None,
@@ -92,6 +92,15 @@ def _app(repo: _MeshRepo, *, opener: Any | None = None) -> FastAPI:
     )
     register_slack_interactivity(app, _SIGNING_SECRET)
     return app
+
+
+def _enable_mesh(monkeypatch: pytest.MonkeyPatch, enabled: bool = True) -> None:
+    from neura.config import Settings
+
+    settings = Settings(
+        _env_file=None, GITHUB_WEBHOOK_SECRET="test-secret", AGENT_MESH_ENABLED=enabled
+    )
+    monkeypatch.setattr("neura.config.get_settings", lambda: settings)
 
 
 def _parents() -> tuple[dict, dict, str]:
@@ -118,6 +127,7 @@ def _parents() -> tuple[dict, dict, str]:
 
 
 async def test_reply_button_opens_the_modal(monkeypatch: pytest.MonkeyPatch) -> None:
+    _enable_mesh(monkeypatch, True)
     parent, session, _sender = _parents()
     repo = _MeshRepo(parent, session)
     opened = AsyncMock(return_value={"ok": True})
@@ -155,6 +165,7 @@ async def test_reply_button_opens_the_modal(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 async def test_submission_replies_to_the_sender_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    _enable_mesh(monkeypatch, True)
     parent, session, sender_id = _parents()
     repo = _MeshRepo(parent, session)
     replier = "replier-user"
@@ -214,6 +225,7 @@ async def test_submission_replies_to_the_sender_session(monkeypatch: pytest.Monk
 
 
 async def test_unknown_slack_user_returns_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    _enable_mesh(monkeypatch, True)
     parent, session, _sender = _parents()
     repo = _MeshRepo(parent, session)
     monkeypatch.setattr(
@@ -252,6 +264,32 @@ async def test_unknown_slack_user_returns_an_error(monkeypatch: pytest.MonkeyPat
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await _post(client, payload)
-    assert resp.status_code == 400
-    assert resp.json()["error"] == "unknown slack user"
+    assert resp.status_code == 200
+    assert resp.json()["response_action"] == "errors"
+    assert "reply_block" in resp.json()["errors"]
     assert repo.inserted is None
+
+
+async def test_mesh_slack_handlers_return_404_when_flag_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _enable_mesh(monkeypatch, False)
+    parent, session, _sender = _parents()
+    repo = _MeshRepo(parent, session)
+    app = _app(repo)
+    payload = {
+        "type": "block_actions",
+        "user": {"id": "U_REPLIER"},
+        "trigger_id": "trig.mesh",
+        "actions": [
+            {
+                "type": "button",
+                "action_id": "mesh_open_reply_modal",
+                "value": str(parent["id"]),
+            }
+        ],
+    }
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await _post(client, payload)
+    assert resp.status_code == 404

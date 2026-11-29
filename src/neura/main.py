@@ -586,10 +586,21 @@ def create_app() -> FastAPI:
 
             pool = getattr(ctx, "db_pool", None)
             mesh_slack = getattr(ctx, "slack_client", None)
-            if pool is None or mesh_slack is None:
+            if (
+                settings.NEURA_SKIP_DB_LIFESPAN
+                or pool is None
+                or getattr(pool, "pool", None) is None
+                or mesh_slack is None
+            ):
                 logger.warning(
                     "agent_mesh.escalation_start_skipped",
-                    reason="no_db_pool" if pool is None else "no_slack_client",
+                    reason=(
+                        "db_skipped"
+                        if settings.NEURA_SKIP_DB_LIFESPAN
+                        else "no_db_pool"
+                        if pool is None or getattr(pool, "pool", None) is None
+                        else "no_slack_client"
+                    ),
                 )
             else:
                 users = getattr(ctx, "user_repo", None) or UserRepository(pool)

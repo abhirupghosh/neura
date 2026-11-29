@@ -155,6 +155,7 @@ def _mesh_reply_view(message_id: str) -> dict[str, Any]:
                     "type": "plain_text_input",
                     "action_id": "reply_input",
                     "multiline": True,
+                    "max_length": 8000,
                 },
             }
         ],
@@ -165,6 +166,10 @@ async def _open_mesh_reply_modal(
     request: Request, payload: dict[str, Any], message_id: str
 ) -> Response:
     """Open the mesh reply modal. Does not write a message."""
+    from neura.config import get_settings
+
+    if not get_settings().AGENT_MESH_ENABLED:
+        return JSONResponse(status_code=404, content={"error": "agent mesh disabled"})
     trigger_id = payload.get("trigger_id")
     ctx = getattr(request.app.state, "ctx", None)
     slack = getattr(ctx, "slack_client", None) if ctx else None
@@ -193,41 +198,74 @@ async def _submit_mesh_reply(
     """Turn a mesh modal submission into a human reply to the original session."""
     from uuid import UUID
 
+    from pydantic import ValidationError
+
+    from neura.config import get_settings
     from neura.mesh.models import SendMessageRequest
     from neura.mesh.routing import MeshError
     from neura.mesh.service import send_message
     from neura.server.api_agent_mesh_messages import _deps
 
+    if not get_settings().AGENT_MESH_ENABLED:
+        return JSONResponse(status_code=404, content={"error": "agent mesh disabled"})
+
     answer = _extract_answer(payload)
     if not answer:
         return JSONResponse(
-            status_code=400,
+            status_code=200,
             content={"response_action": "errors", "errors": {"reply_block": "Empty reply"}},
         )
     try:
         reply_to = UUID(message_id)
     except ValueError:
-        return JSONResponse(status_code=400, content={"error": "unknown message"})
-
-    try:
-        pool = await get_pool()
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(
-            "slack_interactivity.pool_unavailable",
-            error=f"{type(exc).__name__}: {exc}",
+        return JSONResponse(
+            status_code=200,
+            content={"response_action": "errors", "errors": {"reply_block": "Unknown message"}},
         )
-        return JSONResponse(status_code=503, content={"error": "db unavailable"})
 
     ctx = getattr(request.app.state, "ctx", None)
     identity_repo = getattr(ctx, "user_identity_link_repo", None) if ctx else None
+    db_pool = getattr(ctx, "db_pool", None) if ctx else None
+    raw_pool = getattr(db_pool, "pool", None)
+    if raw_pool is None:
+        try:
+            raw_pool = await get_pool()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "slack_interactivity.pool_unavailable",
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            return JSONResponse(status_code=503, content={"error": "db unavailable"})
+
     caller = await _lookup_neura_user_id_for_slack_user(
-        pool,
+        raw_pool,
         _extract_answerer_user_id(payload) or "",
         identity_repo=identity_repo,
     )
     if not caller:
         logger.warning("slack_interactivity.unknown_slack_user", message_id=message_id)
-        return JSONResponse(status_code=400, content={"error": "unknown slack user"})
+        return JSONResponse(
+            status_code=200,
+            content={
+                "response_action": "errors",
+                "errors": {"reply_block": "Your Slack account is not linked to a Neura user."},
+            },
+        )
+
+    view_id = (payload.get("view") or {}).get("id")
+    idem_key = f"slack-view:{view_id}" if isinstance(view_id, str) and view_id else None
+    try:
+        req = SendMessageRequest(
+            kind="reply", body=answer, reply_to=reply_to, idempotency_key=idem_key
+        )
+    except ValidationError:
+        return JSONResponse(
+            status_code=200,
+            content={
+                "response_action": "errors",
+                "errors": {"reply_block": "Reply must be between 1 and 8000 characters."},
+            },
+        )
 
     try:
         repo, users, claims = _deps(request)
@@ -236,7 +274,7 @@ async def _submit_mesh_reply(
             claims_repo=claims,
             user_repo=users,
             caller_user_id=caller,
-            request=SendMessageRequest(kind="reply", body=answer, reply_to=reply_to),
+            request=req,
         )
     except MeshError as exc:
         logger.warning(
@@ -244,7 +282,10 @@ async def _submit_mesh_reply(
             message_id=message_id,
             error=exc.code,
         )
-        return JSONResponse(status_code=exc.status_code, content={"error": exc.code})
+        return JSONResponse(
+            status_code=200,
+            content={"response_action": "errors", "errors": {"reply_block": exc.code}},
+        )
 
     logger.info("slack_interactivity.mesh_reply_sent", message_id=message_id, user_id=caller)
     return JSONResponse(content={"response_action": "clear"})
