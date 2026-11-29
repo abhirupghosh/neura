@@ -3014,10 +3014,18 @@ def _build_mcp() -> MCPServer:
         user: str | None = None,
         tool: str | None = None,
     ) -> dict[str, Any]:
+        from neura.config import get_settings
+        from neura.db.repositories.agent_mesh_message_repo import AgentMeshMessageRepository
         from neura.db.repositories.agent_mesh_repo import AgentMeshRepository
         from neura.db.repositories.user_repo import UserRepository
         from neura.mesh.registry import list_directory
 
+        if not get_settings().AGENT_MESH_ENABLED:
+            raise MCPToolError(
+                category="client",
+                code="mesh:disabled",
+                message="Agent Mesh is not enabled on this server.",
+            )
         authorize_write_or_raise()
         ctx = _app_ctx()
         db = getattr(ctx, "db_pool", None) if ctx is not None else None
@@ -3031,6 +3039,7 @@ def _build_mcp() -> MCPServer:
         directory = await list_directory(
             AgentMeshRepository(db),
             UserRepository(db),
+            AgentMeshMessageRepository(db),
             ticket_id=ticket_id,
             repo=repo,
             tool=tool,

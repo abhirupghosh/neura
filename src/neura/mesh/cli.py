@@ -117,11 +117,16 @@ def _filter_user(payload: dict[str, Any], email: str) -> dict[str, Any]:
 
 def _line(host: dict[str, Any], session: dict[str, Any]) -> str:
     ticket = session.get("ticket_id") or ""
-    number = ticket.rsplit("#", 1)[1] if isinstance(ticket, str) and "#" in ticket else "-"
-    repo = session.get("repo") or "-"
+    repo = session.get("repo") or ""
+    if isinstance(ticket, str) and "#" in ticket:
+        target = ticket
+    elif repo:
+        target = f"{repo}#-"
+    else:
+        target = "-"
     owner = str((host.get("owner") or {}).get("name") or "")
     return (
         f"{owner}  {host.get('hostname') or ''}  {session.get('tool') or ''}  "
-        f"{session.get('state') or ''}  {session.get('reach') or ''}  {repo}#{number}  "
+        f"{session.get('state') or ''}  {session.get('reach') or ''}  {target}  "
         f"{session.get('session_id')}"
     )
