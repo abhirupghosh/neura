@@ -3,7 +3,7 @@
 Single Streamable-HTTP MCP server mounted at ``/mcp/agent-workbench``
 behind :class:`BearerAuthASGIMiddleware`. Replaces the three legacy
 servers (``/mcp/agent-orchestrator``, ``/mcp/pr-evidence``,
-``/mcp/agent-memory``) with one 24-tool surface backed by the unified
+``/mcp/agent-memory``) with one 25-tool surface backed by the unified
 ``agent_workbench.learning`` + ``agent_workbench.link`` tables added by
 migration ``044_workbench_consolidation``.
 
@@ -2991,6 +2991,60 @@ def _build_mcp() -> MCPServer:
             "branch": row.get("branch"),
             "url": _transcript_url(root, kind=None, parent_external_id=None),
         }
+
+    # ------------------------------------------------------------------
+    # list_agent_sessions
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="list_agent_sessions",
+        title="List live agent sessions",
+        description=(
+            "Who is running an agent right now? Lists live coding-agent sessions "
+            "across all employees with owner, host, tool, state, repo, branch and "
+            "ticket. Filter by ticket_id (owner/repo#n), repo (owner/name), user "
+            "(email) or tool."
+        ),
+        annotations=_read_ann(title="List live agent sessions"),
+    )
+    @_tool("list_agent_sessions")
+    async def list_agent_sessions(
+        ticket_id: str | None = None,
+        repo: str | None = None,
+        user: str | None = None,
+        tool: str | None = None,
+    ) -> dict[str, Any]:
+        from neura.db.repositories.agent_mesh_repo import AgentMeshRepository
+        from neura.db.repositories.user_repo import UserRepository
+        from neura.mesh.registry import list_directory
+
+        authorize_write_or_raise()
+        ctx = _app_ctx()
+        db = getattr(ctx, "db_pool", None) if ctx is not None else None
+        if db is None:
+            raise MCPToolError(
+                category="external",
+                code="db_not_configured",
+                message="The application database is not configured on this Neura deployment.",
+                retry_after_s=60,
+            )
+        directory = await list_directory(
+            AgentMeshRepository(db),
+            UserRepository(db),
+            ticket_id=ticket_id,
+            repo=repo,
+            tool=tool,
+        )
+        if user:
+            wanted = user.casefold()
+            directory = directory.model_copy(
+                update={
+                    "hosts": [
+                        host for host in directory.hosts if host.owner.email.casefold() == wanted
+                    ]
+                }
+            )
+        return directory.model_dump(mode="json")
 
     return mcp
 

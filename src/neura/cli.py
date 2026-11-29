@@ -11,6 +11,7 @@ from pathlib import Path
 from neura.codex.cli import register_codex_parser, run_codex_command
 from neura.docs_cli import register_docs_parser, run_docs_command
 from neura.eval.brainbench import EvalThresholds, evaluate_cases, load_qrels, misses_thresholds
+from neura.mesh.cli import register_mesh_parser, run_mesh_command
 from neura.sessions.cli import register_sessions_parser, run_sessions_command
 from neura.sessions.workbench_client import (
     register_mcp_parser,
@@ -50,6 +51,7 @@ def main(argv: list[str] | None = None) -> None:
     register_docs_parser(subparsers)
     register_codex_parser(subparsers)
     register_sessions_parser(subparsers)
+    register_mesh_parser(subparsers)
     register_workbench_parser(subparsers)
     register_mcp_parser(subparsers)
     args = parser.parse_args(argv)
@@ -63,6 +65,8 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(run_codex_command(args))
     if args.command == "sessions":
         raise SystemExit(run_sessions_command(args))
+    if args.command == "mesh":
+        raise SystemExit(run_mesh_command(args))
     if args.command == "workbench":
         raise SystemExit(run_workbench_command(args))
     if args.command == "mcp":
