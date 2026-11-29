@@ -53,7 +53,13 @@ def test_routers_carry_the_gate() -> None:
         assert router.prefix == "/api/agent-mesh"
         calls = [dependency.dependency for dependency in router.dependencies]
         assert calls == [require_mesh_enabled, rate_limit_dependency, api_auth_dependency]
-    assert agent_mesh_messages_router.routes == []
     paths = {route.path: route.methods for route in agent_mesh_router.routes}
     assert "POST" in paths["/api/agent-mesh/hosts/report"]
     assert "GET" in paths["/api/agent-mesh/sessions"]
+    assert {route.path for route in agent_mesh_messages_router.routes} >= {
+        "/api/agent-mesh/messages",
+        "/api/agent-mesh/messages/{message_id}",
+        "/api/agent-mesh/hosts/{host_id}/inbox",
+        "/api/agent-mesh/deliveries/ack",
+        "/api/agent-mesh/prefs/dnd",
+    }

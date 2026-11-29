@@ -17,7 +17,9 @@ _SKIP = {"session_id", "state", "pending_messages"}
 _FIELDS = [name for name in SessionView.model_fields if name not in _SKIP]
 
 
-async def list_directory(mesh_repo: Any, user_repo: Any, **filters: Any) -> SessionsResponse:
+async def list_directory(
+    mesh_repo: Any, user_repo: Any, message_repo: Any = None, **filters: Any
+) -> SessionsResponse:
     now = filters.get("now") or datetime.now(UTC)
     wanted_state = filters.get("state")
     tenant_id = filters.get("tenant_id") or DEFAULT_TENANT_ID
@@ -34,6 +36,10 @@ async def list_directory(mesh_repo: Any, user_repo: Any, **filters: Any) -> Sess
     hosts = await mesh_repo.list_hosts(**list_kwargs)
     ids = [host["user_id"] for host in hosts]
     profiles = {row["id"]: row for row in await user_repo.list_profiles(ids)}
+    session_ids = [session["id"] for host in hosts for session in host["sessions"]]
+    pending: dict[Any, int] = {}
+    if message_repo is not None and session_ids:
+        pending = await message_repo.pending_counts(session_ids, tenant_id=tenant_id)
     views: list[HostView] = []
     for host in hosts:
         stale = now - host["last_seen_at"] > timedelta(seconds=STALE_AFTER_SECONDS)
@@ -46,7 +52,7 @@ async def list_directory(mesh_repo: Any, user_repo: Any, **filters: Any) -> Sess
                 SessionView(
                     session_id=session["id"],
                     state=effective_state,
-                    pending_messages=0,
+                    pending_messages=pending.get(session["id"], 0),
                     **{key: session[key] for key in _FIELDS},
                 )
             )
