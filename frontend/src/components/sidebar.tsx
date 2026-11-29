@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   BookOpen,
+  Bot,
   FolderGit2,
   Gauge,
   GitPullRequestArrow,
@@ -63,6 +64,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
       { href: "/repos", label: "Repositories", icon: FolderGit2 },
       { href: "/reviews", label: "Reviews", icon: GitPullRequestArrow },
       { href: "/transcripts", label: "Sessions", icon: MessageSquareText },
+      { href: "/agents", label: "Agents", icon: Bot },
       { href: "/productivity", label: "Productivity", icon: Gauge },
     ],
   },
