@@ -5,17 +5,31 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
+from uuid import UUID
 
 import structlog
 
 from neura.db.connection import PoolNotConnectedError
 from neura.db.repositories.base import BaseRepository
 from neura.db.tenant_context import DEFAULT_TENANT_ID, tenant_scope
-from neura.mesh.models import HostReportRequest, SessionReport
+from neura.mesh.models import HostReportRequest
 
 log = structlog.get_logger(__name__)
 
-_SESSION_FIELDS = (*SessionReport.model_fields, "ended_at")
+_SESSION_INSERT_FIELDS = (
+    "tool",
+    "external_session_id",
+    "surface",
+    "state",
+    "reach",
+    "name",
+    "repo",
+    "branch",
+    "ticket_id",
+    "started_at",
+    "last_activity_at",
+)
+_SESSION_FIELDS = (*_SESSION_INSERT_FIELDS, "ended_at")
 _HOST_UPSERT = (
     "INSERT INTO agent_mesh_hosts "
     "(tenant_id, user_id, hostname, os, daemon_version, capabilities) "
@@ -26,16 +40,26 @@ _HOST_UPSERT = (
     "RETURNING id, tenant_id, user_id, hostname, kind, os, daemon_version, "
     "capabilities, first_seen_at, last_seen_at"
 )
-_SESSION_UPSERT = (
+_SESSION_UPSERT_BATCH = (
     "INSERT INTO agent_mesh_sessions (tenant_id, host_id, user_id, tool, "
     "external_session_id, surface, state, reach, name, repo, branch, ticket_id, "
     "started_at, last_activity_at) "
-    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) "
+    "SELECT $1, $2, $3, t.tool, t.external_session_id, t.surface, t.state, t.reach, "
+    "t.name, t.repo, t.branch, t.ticket_id, t.started_at, t.last_activity_at "
+    "FROM unnest("
+    "$4::text[], $5::text[], $6::text[], $7::text[], $8::text[], "
+    "$9::text[], $10::text[], $11::text[], $12::text[], "
+    "$13::timestamptz[], $14::timestamptz[]"
+    ") AS t(tool, external_session_id, surface, state, reach, name, repo, branch, "
+    "ticket_id, started_at, last_activity_at) "
     "ON CONFLICT (host_id, tool, external_session_id) DO UPDATE SET "
     "surface = EXCLUDED.surface, state = EXCLUDED.state, reach = EXCLUDED.reach, "
     "name = EXCLUDED.name, repo = EXCLUDED.repo, branch = EXCLUDED.branch, "
     "ticket_id = EXCLUDED.ticket_id, started_at = EXCLUDED.started_at, "
-    "last_activity_at = EXCLUDED.last_activity_at, ended_at = NULL, last_seen_at = now() "
+    "last_activity_at = EXCLUDED.last_activity_at, "
+    "ended_at = CASE WHEN EXCLUDED.state = 'gone' "
+    "THEN COALESCE(agent_mesh_sessions.ended_at, now()) ELSE NULL END, "
+    "last_seen_at = now() "
     "RETURNING id, tool, external_session_id"
 )
 # An empty snapshot matches nothing, so every live session of the host goes.
@@ -99,9 +123,8 @@ class AgentMeshRepository(BaseRepository):
             yield conn
 
     async def report_host(
-        self, *, user_id: str, report: HostReportRequest
+        self, *, user_id: str, report: HostReportRequest, tenant_id: str = DEFAULT_TENANT_ID
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        tenant_id = DEFAULT_TENANT_ID
         async with self._scoped(tenant_id) as conn:
             host = dict(
                 await conn.fetchrow(
@@ -114,17 +137,20 @@ class AgentMeshRepository(BaseRepository):
                     report.capabilities,
                 )
             )
-            sessions = []
-            for item in report.sessions:
-                dumped = item.model_dump()
-                values = [dumped[key] for key in _SESSION_FIELDS if key != "ended_at"]
-                sessions.append(
-                    dict(
-                        await conn.fetchrow(
-                            _SESSION_UPSERT, tenant_id, host["id"], user_id, *values
-                        )
-                    )
+            sessions: list[dict[str, Any]] = []
+            if report.sessions:
+                columns = [
+                    [getattr(item, field) for item in report.sessions]
+                    for field in _SESSION_INSERT_FIELDS
+                ]
+                rows = await conn.fetch(
+                    _SESSION_UPSERT_BATCH,
+                    tenant_id,
+                    host["id"],
+                    user_id,
+                    *columns,
                 )
+                sessions = [dict(row) for row in rows]
             gone = await conn.fetch(
                 _MARK_GONE,
                 host["id"],
@@ -148,12 +174,15 @@ class AgentMeshRepository(BaseRepository):
         tool: str | None = None,
         state: str | None = None,
         include_gone: bool = False,
+        tenant_id: str = DEFAULT_TENANT_ID,
     ) -> list[dict[str, Any]]:
-        async with self._scoped(DEFAULT_TENANT_ID) as conn:
+        async with self._scoped(tenant_id) as conn:
             rows = await conn.fetch(_LIST, include_gone, ticket_id, repo, user_id, tool, state)
         return _group(rows)
 
-    async def get_host_for_user(self, *, host_id: Any, user_id: str) -> dict[str, Any] | None:
-        async with self._scoped(DEFAULT_TENANT_ID) as conn:
+    async def get_host_for_user(
+        self, *, host_id: UUID, user_id: str, tenant_id: str = DEFAULT_TENANT_ID
+    ) -> dict[str, Any] | None:
+        async with self._scoped(tenant_id) as conn:
             record = await conn.fetchrow(_HOST_FOR_USER, host_id, user_id)
         return dict(record) if record else None

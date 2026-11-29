@@ -8,12 +8,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from neura.db.repositories.agent_mesh_repo import AgentMeshRepository
 from neura.db.repositories.user_repo import UserRepository
+from neura.db.tenant_context import DEFAULT_TENANT_ID
 from neura.mesh.deps import require_mesh_enabled
 from neura.mesh.models import (
     HostReportRequest,
     HostReportResponse,
     ReportedSessionId,
     SessionsResponse,
+    State,
+    Tool,
 )
 from neura.mesh.registry import list_directory
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
@@ -47,15 +50,21 @@ def _user_id(request: Request) -> str:
 def _pool(request: Request) -> Any:
     ctx = getattr(request.app.state, "ctx", None)
     pool = getattr(ctx, "db_pool", None) if ctx else None
-    if pool is None:
+    if pool is None or getattr(pool, "pool", None) is None:
         raise HTTPException(status_code=503, detail="database unavailable")
     return pool
+
+
+def _tenant_id(request: Request) -> str:
+    return getattr(request.state, "tenant_id", None) or DEFAULT_TENANT_ID
 
 
 @agent_mesh_router.post("/hosts/report")
 async def report_host(body: HostReportRequest, request: Request) -> HostReportResponse:
     host, sessions = await AgentMeshRepository(_pool(request)).report_host(
-        user_id=_user_id(request), report=body
+        user_id=_user_id(request),
+        report=body,
+        tenant_id=_tenant_id(request),
     )
     return HostReportResponse(
         host_id=host["id"],
@@ -77,8 +86,8 @@ async def list_sessions(
     ticket_id: Annotated[str | None, Query()] = None,
     repo: Annotated[str | None, Query()] = None,
     user_id: Annotated[str | None, Query()] = None,
-    tool: Annotated[str | None, Query()] = None,
-    state: Annotated[str | None, Query()] = None,
+    tool: Annotated[Tool | None, Query()] = None,
+    state: Annotated[State | None, Query()] = None,
     include_gone: Annotated[bool, Query()] = False,
 ) -> SessionsResponse:
     pool = _pool(request)
@@ -92,4 +101,5 @@ async def list_sessions(
         tool=tool,
         state=state,
         include_gone=include_gone,
+        tenant_id=_tenant_id(request),
     )

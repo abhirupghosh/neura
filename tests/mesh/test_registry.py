@@ -72,7 +72,7 @@ class MeshStore:
         if sql.startswith("INSERT INTO agent_mesh_hosts"):
             return [self._host(args, now)]
         if sql.startswith("INSERT INTO agent_mesh_sessions"):
-            return [self._session(args, now)]
+            return self._sessions_batch(args, now)
         if sql.startswith("UPDATE"):
             return self._gone(args, now)
         if "user_id = $2" in sql:
@@ -90,19 +90,35 @@ class MeshStore:
         row["capabilities"] = list(caps)
         return dict(row)
 
-    def _session(self, args: tuple, now: datetime) -> dict[str, Any]:
-        tenant, host_id, user, tool, ext = args[:5]
-        surface, state, reach, name, repo, branch, ticket, started, activity = args[5:]
-        key = (host_id, tool, ext)
-        if key not in self.sessions:
-            self.sessions[key] = _fresh(now, tenant_id=tenant, host_id=host_id, user_id=user)
-            self.sessions[key]["tool"] = tool
-            self.sessions[key]["external_session_id"] = ext
-        row = self.sessions[key]
-        row.update(surface=surface, state=state, reach=reach, name=name, repo=repo)
-        row.update(branch=branch, ticket_id=ticket, started_at=started)
-        row.update(last_activity_at=activity, ended_at=None, last_seen_at=now)
-        return {"id": row["id"], "tool": tool, "external_session_id": ext}
+    def _sessions_batch(self, args: tuple, now: datetime) -> list[dict[str, Any]]:
+        tenant, host_id, user = args[:3]
+        columns = args[3:]
+        out: list[dict[str, Any]] = []
+        for values in zip(*columns, strict=True):
+            (
+                tool,
+                ext,
+                surface,
+                state,
+                reach,
+                name,
+                repo,
+                branch,
+                ticket,
+                started,
+                activity,
+            ) = values
+            key = (host_id, tool, ext)
+            if key not in self.sessions:
+                self.sessions[key] = _fresh(now, tenant_id=tenant, host_id=host_id, user_id=user)
+                self.sessions[key]["tool"] = tool
+                self.sessions[key]["external_session_id"] = ext
+            row = self.sessions[key]
+            row.update(surface=surface, state=state, reach=reach, name=name, repo=repo)
+            row.update(branch=branch, ticket_id=ticket, started_at=started)
+            row.update(last_activity_at=activity, ended_at=None, last_seen_at=now)
+            out.append({"id": row["id"], "tool": tool, "external_session_id": ext})
+        return out
 
     def _gone(self, args: tuple, now: datetime) -> list[dict[str, Any]]:
         host_id, tools, sids = args
@@ -254,3 +270,13 @@ async def test_stale_host_sessions_read_unknown() -> None:
     stale = await list_directory(AgentMeshRepository(db), UserRepository(db), now=now)
     assert stale.hosts[0].daemon_status == "stale"
     assert stale.hosts[0].sessions[0].state == "unknown"
+    # Filtering by state happens after stale override:
+    idle_filtered = await list_directory(
+        AgentMeshRepository(db), UserRepository(db), state="idle", now=now
+    )
+    assert idle_filtered.hosts == []
+    unknown_filtered = await list_directory(
+        AgentMeshRepository(db), UserRepository(db), state="unknown", now=now
+    )
+    assert len(unknown_filtered.hosts) == 1
+    assert unknown_filtered.hosts[0].sessions[0].state == "unknown"

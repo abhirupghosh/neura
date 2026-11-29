@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from neura.config import Settings
 from neura.server.api_agent_mesh import agent_mesh_router
-from neura.server.api_auth import api_auth_dependency
+from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 from tests.mesh.test_registry import USER_A, FakeDatabase, report, session
 
 _SID = "0b0c7c2e-5d0e-4f0e-9a6e-1f2d3c4b5a69"
@@ -31,6 +31,7 @@ def _client(monkeypatch: pytest.MonkeyPatch, *, enabled: bool, user_id: str | No
         return user_id or "shared"
 
     app.dependency_overrides[api_auth_dependency] = auth
+    app.dependency_overrides[rate_limit_dependency] = lambda: None
     return TestClient(app)
 
 
@@ -79,3 +80,5 @@ def test_report_then_list_returns_the_session(monkeypatch: pytest.MonkeyPatch) -
     assert listed["sessions"][0]["pending_messages"] == 0
     narrowed = client.get("/api/agent-mesh/sessions", params={"tool": "codex"}).json()
     assert narrowed["hosts"][0]["sessions"][0]["external_session_id"] == "codex-1"
+    assert client.get("/api/agent-mesh/sessions", params={"tool": "bogus"}).status_code == 422
+    assert client.get("/api/agent-mesh/sessions", params={"state": "bogus"}).status_code == 422

@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from neura.db.tenant_context import DEFAULT_TENANT_ID
 from neura.mesh.models import HostOwner, HostView, SessionsResponse, SessionView
 
 STALE_AFTER_SECONDS = 120
@@ -18,19 +19,39 @@ _FIELDS = [name for name in SessionView.model_fields if name not in _SKIP]
 
 async def list_directory(mesh_repo: Any, user_repo: Any, **filters: Any) -> SessionsResponse:
     now = filters.get("now") or datetime.now(UTC)
-    hosts = await mesh_repo.list_hosts(
-        ticket_id=filters.get("ticket_id"),
-        repo=filters.get("repo"),
-        user_id=filters.get("user_id"),
-        tool=filters.get("tool"),
-        state=filters.get("state"),
-        include_gone=bool(filters.get("include_gone") or False),
-    )
+    wanted_state = filters.get("state")
+    tenant_id = filters.get("tenant_id") or DEFAULT_TENANT_ID
+    list_kwargs: dict[str, Any] = {
+        "ticket_id": filters.get("ticket_id"),
+        "repo": filters.get("repo"),
+        "user_id": filters.get("user_id"),
+        "tool": filters.get("tool"),
+        "state": None,
+        "include_gone": bool(filters.get("include_gone") or False),
+    }
+    if tenant_id != DEFAULT_TENANT_ID:
+        list_kwargs["tenant_id"] = tenant_id
+    hosts = await mesh_repo.list_hosts(**list_kwargs)
     ids = [host["user_id"] for host in hosts]
     profiles = {row["id"]: row for row in await user_repo.list_profiles(ids)}
     views: list[HostView] = []
     for host in hosts:
         stale = now - host["last_seen_at"] > timedelta(seconds=STALE_AFTER_SECONDS)
+        session_views: list[SessionView] = []
+        for session in host["sessions"]:
+            effective_state = "unknown" if stale else session["state"]
+            if wanted_state is not None and effective_state != wanted_state:
+                continue
+            session_views.append(
+                SessionView(
+                    session_id=session["id"],
+                    state=effective_state,
+                    pending_messages=0,
+                    **{key: session[key] for key in _FIELDS},
+                )
+            )
+        if not session_views:
+            continue
         profile = profiles.get(host["user_id"], {})
         views.append(
             HostView(
@@ -46,15 +67,7 @@ async def list_directory(mesh_repo: Any, user_repo: Any, **filters: Any) -> Sess
                 daemon_status="stale" if stale else "online",
                 last_seen_at=host["last_seen_at"],
                 capabilities=list(host["capabilities"] or []),
-                sessions=[
-                    SessionView(
-                        session_id=session["id"],
-                        state="unknown" if stale else session["state"],
-                        pending_messages=0,
-                        **{key: session[key] for key in _FIELDS},
-                    )
-                    for session in host["sessions"]
-                ],
+                sessions=session_views,
             )
         )
     return SessionsResponse(hosts=views)
