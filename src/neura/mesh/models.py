@@ -172,6 +172,7 @@ class DeliveryView(MeshModel):
     session_id: UUID | None = None
     route: Route
     status: Status
+    escalated_at: AwareDatetime | None = None
 
 
 class SendMessageResponse(MeshModel):
