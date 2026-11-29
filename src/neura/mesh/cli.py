@@ -11,7 +11,7 @@ import json
 import os
 import sys
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 
@@ -190,10 +190,16 @@ def _exchange(
         print("error: Neura request failed.", file=sys.stderr)
         return 1, None
     if response.status_code not in {200, 201}:
+        detail: Any = response.text
         try:
-            detail = response.json().get("detail", response.text)
+            parsed = response.json()
+            if isinstance(parsed, dict) and "detail" in parsed:
+                detail = parsed["detail"]
         except ValueError:
-            detail = response.text
+            pass
+        if response.status_code == 404 and detail == "Not Found":
+            print(_DISABLED, file=sys.stderr)
+            return 2, None
         print(detail if isinstance(detail, str) else json.dumps(detail), file=sys.stderr)
         return 1, None
     if as_json:
@@ -264,11 +270,16 @@ def _reply(args: argparse.Namespace) -> int:
 
 def _read(args: argparse.Namespace) -> int:
     chosen = [args.message_id, args.thread_id, args.session_id]
-    if sum(item is not None for item in chosen) != 1:
+    if sum(bool(item) for item in chosen) != 1:
         print("error: pass one of MESSAGE_ID, --thread, or --session.", file=sys.stderr)
         return 1
     if args.message_id:
-        path, params = f"/api/agent-mesh/messages/{args.message_id}", None
+        try:
+            message_uuid = str(UUID(args.message_id))
+        except ValueError:
+            print("error: MESSAGE_ID must be a UUID.", file=sys.stderr)
+            return 1
+        path, params = f"/api/agent-mesh/messages/{message_uuid}", None
     elif args.thread_id:
         path, params = "/api/agent-mesh/messages", {"thread_id": args.thread_id}
     else:
@@ -285,6 +296,9 @@ def _read(args: argparse.Namespace) -> int:
 
 
 def _dnd(args: argparse.Namespace) -> int:
+    if args.dnd_mode == "on" and args.minutes <= 0:
+        print("error: --minutes must be at least 1 (use 'dnd off' to clear).", file=sys.stderr)
+        return 1
     minutes = 0 if args.dnd_mode == "off" else args.minutes
     code, body = _exchange(
         "PUT", "/api/agent-mesh/prefs/dnd", payload={"minutes": minutes}, as_json=args.json

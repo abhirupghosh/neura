@@ -250,6 +250,14 @@ def _app_ctx() -> Any | None:
 
 
 def _mesh_db() -> tuple[dict[str, Any], Any, Any]:
+    from neura.config import get_settings
+
+    if not get_settings().AGENT_MESH_ENABLED:
+        raise MCPToolError(
+            category="client",
+            code="mesh:disabled",
+            message="Agent Mesh is not enabled on this server.",
+        )
     auth = authorize_write_or_raise()
     ctx = _app_ctx()
     db = getattr(ctx, "db_pool", None) if ctx is not None else None
@@ -266,15 +274,26 @@ def _mesh_db() -> tuple[dict[str, Any], Any, Any]:
 def _mesh_repos(ctx: Any, db: Any) -> tuple[Any, Any, Any]:
     from neura.db.repositories.agent_mesh_message_repo import AgentMeshMessageRepository
     from neura.db.repositories.user_repo import UserRepository
+    from neura.server.api_agent_mesh_messages import _LazyClaimsRepo
 
-    raw = getattr(ctx, "orchestrator_pool", None) or getattr(db, "pool", None) or db
-    claims = getattr(ctx, "claim_repo", None) or TicketClaimRepository(raw)
+    claims = getattr(ctx, "claim_repo", None)
+    if claims is None:
+        claims = _LazyClaimsRepo(getattr(ctx, "orchestrator_pool", None))
     users = getattr(ctx, "user_repo", None) or UserRepository(db)
     return AgentMeshMessageRepository(db), users, claims
 
 
 def _mesh_uuid(value: str | None) -> Any:
-    return uuid.UUID(value) if value else None
+    if not value:
+        return None
+    try:
+        return uuid.UUID(value)
+    except ValueError as exc:
+        raise MCPToolError(
+            category="client",
+            code="invalid_input",
+            message=f"invalid UUID: {value}",
+        ) from exc
 
 
 def _child_session(kind: str | None, parent_external_id: str | None) -> bool:
@@ -3116,12 +3135,12 @@ def _build_mcp() -> MCPServer:
         repo, users, claims = _mesh_repos(ctx, db)
         pairs = (("session_id", to_session_id), ("ticket_id", to_ticket_id), ("user", to_user))
         fields = {key: value for key, value in pairs if value}
-        sender = None
-        if from_tool is not None or from_external_session_id is not None:
-            sender = FromSession.model_validate(
-                {"tool": from_tool, "external_session_id": from_external_session_id}
-            )
         try:
+            sender = None
+            if from_tool is not None or from_external_session_id is not None:
+                sender = FromSession.model_validate(
+                    {"tool": from_tool, "external_session_id": from_external_session_id}
+                )
             request = SendMessageRequest.model_validate(
                 {
                     "to": MessageTo(**fields) if fields else None,
@@ -3163,6 +3182,12 @@ def _build_mcp() -> MCPServer:
         from neura.mesh.service import read_messages
 
         _auth, ctx, db = _mesh_db()
+        if sum(bool(item) for item in (thread_id, session_id, message_id)) != 1:
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message="pass exactly one of thread_id, session_id, or message_id",
+            )
         repo, _users, _claims = _mesh_repos(ctx, db)
         try:
             found = await read_messages(
