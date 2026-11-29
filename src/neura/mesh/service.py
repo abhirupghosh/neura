@@ -48,6 +48,7 @@ def _view(row: dict) -> DeliveryView:
         session_id=row.get("session_id"),
         route=row["route"],
         status=row["status"],
+        escalated_at=row.get("escalated_at"),
     )
 
 

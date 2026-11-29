@@ -350,6 +350,31 @@ def test_empty_inbox_wait_returns_after_about_a_second() -> None:
     assert 0.8 <= elapsed < 4
 
 
+def test_get_messages_returns_escalated_at_from_the_delivery_row() -> None:
+    db, _users, _claims, _holder, client = _world()
+    _host, session_id = _seed(db, "user-a", "ext-escalated")
+    when = "2026-11-29T12:34:56Z"
+    with client:
+        sent = _post(client, to={"session_id": str(session_id)}, kind="note", body="ping")
+        assert sent.status_code == 201
+        fresh = sent.json()["deliveries"][0]
+        assert fresh["escalated_at"] is None
+        db.raw.execute(
+            "UPDATE agent_mesh_deliveries SET escalated_at = ? WHERE id = ?",
+            (when, fresh["delivery_id"]),
+        )
+        db.raw.commit()
+        got = client.get(f"/api/agent-mesh/messages/{sent.json()['message_id']}")
+        assert got.status_code == 200
+        seen = got.json()["messages"][0]["deliveries"][0]
+        assert seen["escalated_at"] == when
+        plain = _post(client, to={"session_id": str(session_id)}, kind="note", body="quiet")
+        assert plain.status_code == 201
+        assert plain.json()["deliveries"][0]["escalated_at"] is None
+        listed = client.get(f"/api/agent-mesh/messages/{plain.json()['message_id']}")
+        assert listed.json()["messages"][0]["deliveries"][0]["escalated_at"] is None
+
+
 def test_from_session_of_another_user_is_unknown() -> None:
     db, _users, _claims, _holder, client = _world()
     _host, session_id = _seed(db, "user-a", "ext-mine")
