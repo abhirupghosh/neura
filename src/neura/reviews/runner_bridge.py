@@ -133,6 +133,22 @@ def _error_line(stderr: bytes | str | None) -> str:
     return (errors or lines or ["packer failed without output"])[-1][:_STDERR_TAIL]
 
 
+def read_pack_prompt_versions(pack_dir: Path) -> dict[str, str]:
+    """Component prompt versions recorded by the packer in ``context-pack.manifest.json``."""
+    try:
+        manifest = json.loads((pack_dir / PACK_MANIFEST).read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    raw = manifest.get("prompt_versions") if isinstance(manifest, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(k): str(v)
+        for k, v in raw.items()
+        if isinstance(k, str) and isinstance(v, str) and k and v
+    }
+
+
 def read_pack_inputs(pack_dir: Path, root: Path) -> dict[str, Any] | None:
     """What a pack used: the manifest's ``inputs`` block plus the image's pinned commits.
 
@@ -689,6 +705,7 @@ class RunnerBridge:
                 )
             reviewer = choice.reviewer
             log.info("reviews.live_model_choice", job_id=job_id, **choice.record())
+            prompt_versions = read_pack_prompt_versions(pack_dir)
             job = ReviewJob(
                 repo=repo,
                 pr_number=pr_number,
@@ -699,6 +716,7 @@ class RunnerBridge:
                 model=choice.model,
                 effort=choice.effort,
                 mirror=mirror,
+                prompt_versions=prompt_versions,
                 budgets=policy.budgets()
                 if policy is not None
                 else Budgets(time_s=time_s, tokens=tokens),
