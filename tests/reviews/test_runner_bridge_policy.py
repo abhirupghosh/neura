@@ -328,5 +328,17 @@ async def test_severity_version_env_kill_switch_pins_packer(bridge, history, mon
         assert "severity=v1" in pins
         manifest = json.loads((prepared.job.pack_dir / "context-pack.manifest.json").read_text())
         assert manifest["prompt_versions"]["severity"] == "v1"
+        assert prepared.job.prompt_versions == manifest["prompt_versions"]
+    finally:
+        prepared.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_prepare_review_forwards_pack_prompt_versions(bridge, history) -> None:
+    prepared = await _prepare(bridge, history)
+    try:
+        manifest = json.loads((prepared.job.pack_dir / "context-pack.manifest.json").read_text())
+        assert prepared.job.prompt_versions == manifest["prompt_versions"]
+        assert prepared.job.prompt_versions.get("severity")
     finally:
         prepared.cleanup()
