@@ -14,6 +14,7 @@ import httpx
 import pytest
 import respx
 
+from neura.reviews import live_model_policy
 from neura.reviews import runner_bridge as rb
 from neura.reviews.review_policy import ReviewerPin
 
@@ -145,6 +146,44 @@ async def test_reviewer_pin_alone_keeps_todays_pack_and_budget(bridge, history) 
         assert "--policy" not in bridge.packer_calls[0]["argv"]
     finally:
         prepared.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_live_choice_counts_the_packs_in_scope_files(bridge, history, monkeypatch) -> None:
+    prepared = await _prepare(bridge, history)
+    try:
+        assert prepared.choice.in_scope_files == 1
+        assert (prepared.job.reviewer, prepared.job.model) == ("claude", "claude-opus-5-5")
+    finally:
+        prepared.cleanup()
+    monkeypatch.setattr(live_model_policy, "HUGE_PR_FILES", 0)
+    prepared = await _prepare(bridge, history)
+    try:
+        assert prepared.choice.reason == "huge_pr"
+        assert (prepared.job.reviewer, prepared.job.model, prepared.job.effort) == (
+            "codex",
+            "gpt-6.1-sol",
+            "medium",
+        )
+    finally:
+        prepared.cleanup()
+
+
+def test_in_scope_files_skip_excluded_files(tmp_path: Path) -> None:
+    files = [
+        {"path": "a.py", "scope": "review"},
+        {"path": "uv.lock", "scope": "excluded"},
+        {"path": "dist/x.min.js", "scope": "excluded"},
+        {"path": "b.py"},
+        "not-a-file",
+    ]
+    (tmp_path / rb.PACK_MANIFEST).write_text(json.dumps({"files": files}))
+    assert rb.read_pack_in_scope_files(tmp_path) == 2
+    (tmp_path / rb.PACK_MANIFEST).write_text(json.dumps({"files": "nope"}))
+    assert rb.read_pack_in_scope_files(tmp_path) is None
+    (tmp_path / rb.PACK_MANIFEST).write_text("{")
+    assert rb.read_pack_in_scope_files(tmp_path) is None
+    assert rb.read_pack_in_scope_files(tmp_path / "missing") is None
 
 
 @pytest.mark.asyncio

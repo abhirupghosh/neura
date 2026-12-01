@@ -26,6 +26,7 @@ import structlog
 
 from neura.db.models.review import ReviewRepoSettings
 from neura.reviews import cross_layer, rebase, staging
+from neura.reviews.ingest import run_telemetry
 from neura.reviews.limits import (
     JobCaps,
     caps_for,
@@ -158,8 +159,13 @@ async def _ingest(
     ctx: JobContext,
     document: dict[str, Any],
     trigger: str | None,
+    telemetry: Mapping[str, Any] | None = None,
 ) -> str | None:
-    """Record ``review.json``; a new attempt number on a conflicting key. Returns the run id."""
+    """Record ``review.json``; a new attempt number on a conflicting key. Returns the run id.
+
+    ``telemetry`` (:func:`neura.reviews.ingest.run_telemetry`) is given only for the run a
+    runner produced; combined, restacked and repaired documents leave it null.
+    """
     from neura.db.repositories.review_repo import ReviewRunConflictError
     from neura.reviews.ingest import prepare_ingest
     from neura.reviews.validation import review_errors
@@ -174,6 +180,7 @@ async def _ingest(
             attempt=attempt,
             trigger=trigger,  # type: ignore[arg-type]
             ingested_by=f"worker:{ctx.worker_id}",
+            telemetry=telemetry,
         )
         try:
             result = await ctx.review_repo.ingest_run(run, findings, tenant_id=ctx.tenant_id)
@@ -448,7 +455,8 @@ async def _run_and_publish(
     trigger = (run or {}).get("trigger") or ("comment_command" if command else None)
     document = getattr(result, "review", None) or {}
     document = await _stack_document(ctx, prepared, document, extra, base_sha, parent, scope)
-    new_run_id = await _ingest(ctx, document, trigger)
+    telemetry = run_telemetry(usage, getattr(result, "duration_s", None))
+    new_run_id = await _ingest(ctx, document, trigger, telemetry)
     if new_run_id is None:
         await _fail_run(ctx, "failed", "ingest_failed")
         return JobResult("failed", "ingest_failed", usage=usage, result=extra or None)

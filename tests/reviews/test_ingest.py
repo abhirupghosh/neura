@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from neura.reviews.ingest import canonical_sha256, prepare_ingest
+from neura.reviews.ingest import canonical_sha256, prepare_ingest, run_telemetry
 from tests.reviews.helpers import GOLDEN_FINGERPRINTS, golden_review
 
 
@@ -68,3 +68,35 @@ def test_text_postgres_cannot_store_is_dropped_after_hashing() -> None:
 def test_attempt_must_be_positive() -> None:
     with pytest.raises(ValueError):
         prepare_ingest(golden_review(), attempt=0)
+
+
+def test_telemetry_defaults_to_null() -> None:
+    run, _ = prepare_ingest(golden_review())
+    assert (run.tokens_in, run.tokens_out, run.cost_usd, run.duration_ms) == (None,) * 4
+
+
+def test_telemetry_fills_the_run_columns() -> None:
+    usage = {"tokens_in": 1040, "tokens_out": 250, "cost_usd": 0.5, "turns": 7}
+    run, _ = prepare_ingest(golden_review(), telemetry=run_telemetry(usage, 12.3456))
+    assert (run.tokens_in, run.tokens_out, run.cost_usd, run.duration_ms) == (
+        1040,
+        250,
+        0.5,
+        12346,
+    )
+
+
+@pytest.mark.parametrize(
+    ("usage", "duration_s", "expected"),
+    [
+        ({}, 0.0, (None, None, None, None)),
+        (None, None, (None, None, None, None)),
+        ({"tokens_in": -1, "tokens_out": True, "cost_usd": float("nan")}, -3, (None,) * 4),
+        ({"tokens_in": 2**63, "cost_usd": 10**6}, float("inf"), (None,) * 4),
+        ({"tokens_in": 5.0, "tokens_out": 0, "cost_usd": 0}, 0.0004, (5, 0, 0.0, 0)),
+        ({"tokens_in": "12", "cost_usd": "1.0"}, "60", (None,) * 4),
+    ],
+)
+def test_telemetry_keeps_only_values_the_columns_can_hold(usage, duration_s, expected) -> None:
+    t = run_telemetry(usage, duration_s)
+    assert (t["tokens_in"], t["tokens_out"], t["cost_usd"], t["duration_ms"]) == expected

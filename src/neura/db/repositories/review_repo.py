@@ -111,6 +111,10 @@ _RUN_INSERT_COLUMNS = (
     "prompt_versions",
     "review_doc",
     "ingested_by",
+    "tokens_in",
+    "tokens_out",
+    "cost_usd",
+    "duration_ms",
 )
 
 # Content columns a later sighting refreshes (latest run wins).

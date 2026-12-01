@@ -6,6 +6,12 @@ PR descriptions, branch names and generic Claude session links do not prove Opus
 At least half the non-merge commits must be attributable, and Opus must account
 for at least three quarters of their weight. Truncated histories default to Opus.
 Markers are provenance hints, not authenticated claims or authorization signals.
+
+Size rule (owner decision 2026-12-01): a PR with more than ``HUGE_PR_FILES`` in-scope files is
+reviewed by Sol whoever wrote it. On huge PRs an Opus shard read about 6 to 20% of its scheduled
+files in its time; Sol read about 85%. The count is the review pack's ``scope: review`` files (the
+packer leaves lockfiles and generated or vendored code out; a rescope narrows it further). An
+explicit reviewer override still wins.
 """
 
 from __future__ import annotations
@@ -22,6 +28,8 @@ _MODELS = {"claude": "claude-opus-5-5", "codex": "gpt-6.1-sol"}
 # Preserve the existing attribution coverage/dominance bars; do not tune on evals.
 _MIN_COVERAGE = Fraction(1, 2)
 _DOMINANT_SHARE = Fraction(3, 4)
+HUGE_PR_FILES = 300
+"""Above this many in-scope files a review goes to Sol regardless of author."""
 
 
 @dataclass(frozen=True)
@@ -34,7 +42,8 @@ class LiveReviewChoice:
     commits_seen: int
     attributed_commits: int
     evidence: tuple[tuple[str, str], ...]
-    policy: str = "live-opus-medium/v1"
+    in_scope_files: int | None = None
+    policy: str = "live-opus-medium/v2"
 
     def record(self) -> dict:
         return asdict(self)
@@ -103,8 +112,9 @@ def choose_live_review(
     *,
     truncated: bool = False,
     reviewer_override: str | None = None,
+    in_scope_files: int | None = None,
 ) -> LiveReviewChoice:
-    """Use Opus-medium unless complete, sufficiently supported evidence says Opus led."""
+    """Opus-medium unless Opus led (complete, supported evidence) or the PR is huge: then Sol."""
     if reviewer_override is not None and reviewer_override not in _MODELS:
         raise ValueError("live reviewer override must be claude or codex")
     weights: dict[str, Fraction] = defaultdict(Fraction)
@@ -126,6 +136,8 @@ def choose_live_review(
         author = top if weights[top] / attributed >= _DOMINANT_SHARE else "mixed"
         reason = "opus_led" if author == "opus" else "default_opus"
     reviewer = "codex" if author == "opus" else "claude"
+    if in_scope_files is not None and in_scope_files > HUGE_PR_FILES:
+        reviewer, reason = "codex", "huge_pr"
     if reviewer_override is not None:
         reviewer, reason = reviewer_override, "explicit_reviewer_override"
     return LiveReviewChoice(
@@ -137,4 +149,5 @@ def choose_live_review(
         commits_seen=len(commits),
         attributed_commits=attributed,
         evidence=tuple(evidence),
+        in_scope_files=in_scope_files,
     )

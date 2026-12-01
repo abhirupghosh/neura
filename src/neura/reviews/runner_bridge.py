@@ -149,6 +149,22 @@ def read_pack_prompt_versions(pack_dir: Path) -> dict[str, str]:
     }
 
 
+def read_pack_in_scope_files(pack_dir: Path) -> int | None:
+    """Files the reviewer must read: the main manifest's ``scope: review`` files.
+
+    Lockfiles and generated or vendored code are ``scope: excluded``; a rescope already narrowed
+    the list. None when the manifest cannot be read.
+    """
+    try:
+        manifest = json.loads((pack_dir / PACK_MANIFEST).read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    files = manifest.get("files") if isinstance(manifest, dict) else None
+    if not isinstance(files, list):
+        return None
+    return sum(1 for f in files if isinstance(f, Mapping) and f.get("scope", "review") == "review")
+
+
 def read_pack_inputs(pack_dir: Path, root: Path) -> dict[str, Any] | None:
     """What a pack used: the manifest's ``inputs`` block plus the image's pinned commits.
 
@@ -692,6 +708,7 @@ class RunnerBridge:
                 commits,
                 truncated=truncated,
                 reviewer_override=pin.agent if pin is not None else self.reviewer_override,
+                in_scope_files=read_pack_in_scope_files(pack_dir),
             )
             if pin is not None:
                 choice = replace(
