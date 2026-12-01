@@ -8,7 +8,11 @@ the child must look at:
 
 * **When it applies.** A retarget review job always; an incremental review when its history
   was rewritten (the previous reviewed head is not an ancestor of the new head) or its merge
-  base moved. A plain push on top of the same base keeps today's incremental review.
+  base moved. A plain push on top of the same merge base is narrowed the same way (delta-only
+  rounds, neura-review LIVE-CONTRACT A9) unless ``REVIEW_DELTA_ROUNDS`` is off.
+* **A partial earlier review.** After a review that ended ``degraded`` / ``coverage_failed``, a
+  plain push is still narrowed, and the files that review's coverage marks ``failed`` join the
+  scope; a rebase or base move after it is not narrowed (``BASELINE_DEGRADED``).
 * **Which files.** A file is reviewed again only when its PR diff changed compared with the
   previous review: the ``+``/``-`` lines of ``git diff <merge-base> <head>`` for that file
   differ (hunk headers and context ignored, so a clean replay onto a new base is unchanged),
@@ -61,6 +65,8 @@ log = structlog.get_logger(__name__)
 RETARGET_SUFFIX = ":retarget"
 """``review_jobs.dedupe_key`` suffix of the review job a base change enqueues."""
 NO_OWN_CHANGE = "no_own_change"
+PUSH = "push"
+"""The scope reason of a plain push: new commits on the previous head, merge base unchanged."""
 BASELINE_DEGRADED = "rescope_baseline_degraded"
 """The previous review did not cover the whole PR (degraded, failed, or no coverage stored):
 the next review is not narrowed, so the files it missed get covered."""
@@ -89,6 +95,47 @@ def enabled(env: Mapping[str, str] | None = None) -> bool:
     return env.get("REVIEW_RETARGET", "on").strip().lower() not in _OFF
 
 
+def delta_rounds_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """``REVIEW_DELTA_ROUNDS`` (default on): narrow a plain push's incremental review to the files
+    whose PR diff changed since the previous reviewed head (LIVE-CONTRACT A9). ``off`` restores
+    full incremental rounds; ``REVIEW_RETARGET=off`` turns off every narrowing, this one too."""
+    env = os.environ if env is None else env
+    return env.get("REVIEW_DELTA_ROUNDS", "on").strip().lower() not in _OFF
+
+
+def missed_files(status: str | None, doc: Mapping[str, Any] | None) -> tuple[str, ...] | None:
+    """The files a partial earlier review left unreviewed, or None when a push may not narrow
+    from it.
+
+    Only a ``degraded`` run whose ``status_reason`` is ``coverage_failed`` qualifies: it finished
+    and its coverage says which files it did not review (``failed``, for example files over the
+    shard ceiling). Any other degraded or failed run leaves the next review unscoped. A file the
+    coverage does not list at all is not trusted either: :func:`decide_scope` narrows only when
+    the coverage (:func:`coverage_paths`) lists every file of the previous PR diff.
+    """
+    if status != "degraded" or not isinstance(doc, Mapping):
+        return None
+    if doc.get("status_reason") != "coverage_failed":
+        return None
+    failed = {
+        str(c["path"])
+        for c in doc.get("coverage") or []
+        if isinstance(c, Mapping) and c.get("status") == "failed" and c.get("path")
+    }
+    return tuple(sorted(failed)) or None
+
+
+def coverage_paths(doc: Mapping[str, Any] | None) -> frozenset[str]:
+    """Every path a review document's coverage lists, whatever its status."""
+    if not isinstance(doc, Mapping):
+        return frozenset()
+    return frozenset(
+        str(c["path"])
+        for c in doc.get("coverage") or []
+        if isinstance(c, Mapping) and c.get("path")
+    )
+
+
 def is_noop_skip(status: str | None, reason: str | None) -> bool:
     """A review job that ended without reviewing because nothing of the PR's own changed.
 
@@ -114,6 +161,14 @@ class ScopeRequest:
     prev_head: str
     force: bool = False
     """A retarget job: decide the scope even when the history looks linear."""
+    delta: bool = False
+    """Narrow a plain push too (delta-only rounds, :func:`delta_rounds_enabled`)."""
+    missed: tuple[str, ...] | None = None
+    """Set when the previous review was partial (:func:`missed_files`): only a plain push narrows
+    from it, and these files join its scope."""
+    covered: frozenset[str] = field(default_factory=frozenset, compare=False)
+    """With ``missed``: every path the partial review's coverage lists. A file of the previous
+    PR diff missing from it (a self-check failure) leaves the review unscoped."""
     previous: Mapping[str, Any] | None = field(default=None, compare=False, repr=False)
     """The previous review document: its open findings outside the scope are carried forward."""
     previous_run_id: str | None = field(default=None, compare=False)
@@ -135,9 +190,11 @@ class ScopeDecision:
     """The new base: code of the PR diff that sits unchanged on it came from the base branch
     (a merged parent's included); code that does not (an unmerged parent's, after a retarget
     onto a branch without it) is new to this PR and keeps its findings."""
+    missed: tuple[str, ...] = ()
+    """Files in scope because a partial earlier review did not review them."""
 
     def record(self) -> dict[str, Any]:
-        return {
+        out = {
             "applies": self.applies,
             "reason": self.reason,
             "files": list(self.files[:MAX_SCOPE_LISTED]),
@@ -145,6 +202,9 @@ class ScopeDecision:
             "skip": self.skip,
             "ancestor": self.ancestor,
         }
+        if self.missed:
+            out["missed_count"] = len(self.missed)
+        return out
 
 
 # ----------------------------------------------------------------- git (blocking)
@@ -253,7 +313,7 @@ def added_lines(mirror: Path, old: str, new: str) -> dict[str, frozenset[int]]:
 
 
 def blob_ids(mirror: Path, rev: str, paths: Sequence[str]) -> dict[str, str]:
-    """``path -> blob id`` at ``rev`` (absent paths are missing from the result)."""
+    """``path -> "<mode> <blob id>"`` at ``rev`` (absent paths are missing from the result)."""
     if not paths:
         return {}
     out: dict[str, str] = {}
@@ -265,7 +325,9 @@ def blob_ids(mirror: Path, rev: str, paths: Sequence[str]) -> dict[str, str]:
             if sep:
                 parts = meta.split()
                 if len(parts) == 3:
-                    out[path] = parts[2]
+                    out[path] = (
+                        f"{parts[0]} {parts[2]}"  # mode and blob: an exec-bit flip is a change
+                    )
     return out
 
 
@@ -286,17 +348,36 @@ def decide_scope(mirror: Path, req: ScopeRequest, base: str, head: str) -> Scope
         reason = "rebased"
     elif mb_prev != mb_new:
         reason = "base_moved"
+    elif req.delta and req.prev_head != head:
+        reason = PUSH
     else:
         return ScopeDecision(applies=False, reason="linear_push", ancestor=True)
+    if req.missed is not None and reason != PUSH:
+        # A partial earlier review: only a plain push may narrow from it (LIVE-CONTRACT A9.3).
+        return ScopeDecision(applies=False, reason=BASELINE_DEGRADED, ancestor=ancestor)
 
     before = file_patches(mirror, mb_prev, req.prev_head)
+    if req.missed is not None and set(before) - req.covered:
+        # The partial review did not account for every file (a narrowed round, or a model that
+        # left files out of its coverage): nothing says those were reviewed.
+        log.info("reviews.rescope_partial_uncovered", uncovered=len(set(before) - req.covered))
+        return ScopeDecision(applies=False, reason=BASELINE_DEGRADED, ancestor=ancestor)
     after = file_patches(mirror, mb_new, head)
-    # A binary patch carries no lines to compare, so its blobs decide below.
-    changed = sorted(
-        p
-        for p, patch in after.items()
-        if patch.binary or before.get(p) is None or before[p].signature() != patch.signature()
-    )
+    if reason == PUSH:
+        # Same merge base: a file needs review again exactly when its content at the new head
+        # differs from the previous head. Comparing +/- line signatures instead would miss an
+        # identical edit moved to another place in the file (the signature ignores positions).
+        paths = sorted(after)
+        heads_new_all = blob_ids(mirror, head, paths)
+        heads_old_all = blob_ids(mirror, req.prev_head, paths)
+        changed = [p for p in paths if heads_new_all.get(p) != heads_old_all.get(p)]
+    else:
+        # A binary patch carries no lines to compare, so its blobs decide below.
+        changed = sorted(
+            p
+            for p, patch in after.items()
+            if patch.binary or before.get(p) is None or before[p].signature() != patch.signature()
+        )
     files: list[str] = []
     if changed:
         heads_new = blob_ids(mirror, head, changed)
@@ -306,9 +387,13 @@ def decide_scope(mirror: Path, req: ScopeRequest, base: str, head: str) -> Scope
         for p in changed:
             same_child = heads_new.get(p) == heads_old.get(p)
             parent_landed = bases_old.get(p) == bases_new.get(p)
-            if same_child and parent_landed:
-                continue  # only the merged parent's code moved into this file's diff
+            if same_child and (parent_landed or reason == PUSH):
+                # Only the merged parent's code moved into this file's diff, or (a push on the
+                # same merge base) the file itself is unchanged, so its diff is too.
+                continue
             files.append(p)
+    missed = tuple(sorted(set(req.missed or ()) & set(after) - set(files)))
+    files = sorted({*files, *missed})
     prev_lines = added_lines(mirror, mb_prev, req.prev_head)
     decision = ScopeDecision(
         applies=True,
@@ -319,6 +404,7 @@ def decide_scope(mirror: Path, req: ScopeRequest, base: str, head: str) -> Scope
         prev_head=req.prev_head,
         prev_lines=prev_lines,
         base=base,
+        missed=missed,
     )
     log.info("reviews.rescope_decided", **decision.record())
     return decision
@@ -334,14 +420,17 @@ PACK_MANIFEST = "context-pack.manifest.json"
 def scope_markdown(pack_md: str, files: Sequence[str], reason: str) -> str:
     """``context-pack.md`` with the rescoped review's scope in front (the rest unchanged)."""
     why = {
-        "retarget": "This PR's base branch changed",
-        "rebased": "This PR was rebased",
-        "base_moved": "This PR's merge base moved",
+        "retarget": "This PR's base branch changed, for example after the PR it was stacked on "
+        "merged",
+        "rebased": "This PR was rebased, for example after the PR it was stacked on merged",
+        "base_moved": "This PR's merge base moved, for example after the PR it was stacked on "
+        "merged",
+        PUSH: "New commits were pushed to this PR",
     }.get(reason, "This PR's base changed")
     lines = [
         "## 0. Review scope (read first)",
         "",
-        f"{why}, for example after the PR it was stacked on merged. An earlier review already "
+        f"{why}. An earlier review already "
         f"covered this PR. Only the {len(files)} files below changed compared with what that "
         "review saw, so this review covers only them; the manifest lists only these, so "
         "`coverage` must list exactly them.",
@@ -481,7 +570,9 @@ def _already_reviewed_sync(
         if to_base is None:
             out.append(True)
             continue
-        if keep_base_code:
+        if keep_base_code or decision.reason == PUSH:
+            # A push round keeps findings on unchanged lines of a file it changed: they are
+            # evidence of what the pushed change broke (no base or parent code moved in).
             out.append(False)
             continue
         fb = to_base.get(path)
@@ -534,11 +625,20 @@ def filter_findings(
 
 def scope_summary(doc: Mapping[str, Any], decision: ScopeDecision) -> dict[str, Any]:
     """The document with one line saying what the rescoped review covered."""
-    note = (
-        f"Base change ({decision.reason.replace('_', ' ')}): reviewed the "
-        f"{len(decision.files)} file(s) whose changes differ from the earlier review; the rest of "
-        "the PR was reviewed before."
-    )
+    if decision.reason == PUSH:
+        note = (
+            f"Incremental review: reviewed the {len(decision.files)} file(s) whose changes differ "
+            f"from the earlier review of `{decision.prev_head[:12]}`"
+        )
+        if decision.missed:
+            note += f" or that it did not get to ({len(decision.missed)})"
+        note += "; the rest of the PR was reviewed before."
+    else:
+        note = (
+            f"Base change ({decision.reason.replace('_', ' ')}): reviewed the "
+            f"{len(decision.files)} file(s) whose changes differ from the earlier review; the "
+            "rest of the PR was reviewed before."
+        )
     return {**doc, "summary": append_note(doc.get("summary"), note)}
 
 

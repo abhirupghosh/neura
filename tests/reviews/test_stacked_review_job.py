@@ -16,7 +16,7 @@ from neura.reviews import rebase
 from neura.reviews.fingerprint import fingerprint
 from neura.reviews.handlers import JobContext, handle_review
 from tests.reviews.fakes import FakeJobsRepo
-from tests.reviews.git_stack import B, Stack, commit, edit
+from tests.reviews.git_stack import B, Stack, commit, edit, git
 from tests.reviews.helpers import finding, review_doc
 
 REPO = "abhirupghosh/platform"
@@ -24,7 +24,12 @@ REPO = "abhirupghosh/platform"
 
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
-    for name in ("REVIEW_RETARGET", "REVIEW_CROSS_LAYER", "REVIEW_STAGING_ENSEMBLE"):
+    for name in (
+        "REVIEW_RETARGET",
+        "REVIEW_DELTA_ROUNDS",
+        "REVIEW_CROSS_LAYER",
+        "REVIEW_STAGING_ENSEMBLE",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -317,7 +322,47 @@ async def test_a_rebase_with_own_changes_reviews_only_them(stack: Stack) -> None
     assert poster.published == ["new-1"]
 
 
-async def test_a_plain_push_keeps_todays_incremental_review(stack: Stack) -> None:
+async def test_a_plain_push_reviews_only_the_files_it_changed(stack: Stack) -> None:
+    """Delta-only rounds (LIVE-CONTRACT A9): a push adding c.py reviews c.py, not b.py again."""
+    head = commit(stack.repo, "add c", c__py=["c one", "c two"])
+    still_open = _f("b.py", 10, "b child change")
+    previous = {
+        **review_doc(head_sha=stack.child, number=7, findings=[still_open]),
+        "base_sha": stack.parent,
+    }
+    new_finding = _f("c.py", 1, "c one")
+    doc = review_doc(
+        run_id="run-push",
+        head_sha=head,
+        number=7,
+        findings=[new_finding, _f("b.py", 2, "b line 2")],
+    )
+    runner = Runner(stack.repo, doc)
+    reviews = Reviews(previous)
+    rows = [_row(previous["findings"][0], "open")]
+    ctx, _, poster = await _context(
+        stack, head=head, base=stack.parent, runner=runner, reviews=reviews, findings=rows
+    )
+    result = await handle_review(ctx)
+    assert result.status == "succeeded" and runner.ran == 1
+    assert runner.prepared[0]["scope"].delta is True
+    rescope = result.result["rescope"]
+    assert rescope["reason"] == rebase.PUSH and rescope["files"] == ["c.py"]
+    assert [d["path"] for d in rescope["dropped"]] == ["b.py"]  # outside the push
+    [ingested] = reviews.ingested
+    carried_fp = previous["findings"][0]["fingerprint"]
+    assert [f["fingerprint"] for f in ingested["findings"]] == [
+        new_finding["fingerprint"],
+        carried_fp,
+    ]
+    assert rescope["carried"] == [carried_fp] and poster.skipped_inline == [carried_fp]
+    assert "Incremental review: reviewed the 1 file(s)" in ingested["summary"]
+    assert "Base change" not in ingested["summary"]
+    assert poster.published == ["new-1"]
+
+
+async def test_delta_rounds_off_keeps_full_incremental_rounds(stack: Stack, monkeypatch) -> None:
+    monkeypatch.setenv("REVIEW_DELTA_ROUNDS", "off")
     head = commit(stack.repo, "more", b__py=edit(stack.child_lines, 25, "b push"))
     doc = review_doc(run_id="run-plain", head_sha=head, number=7, findings=[])
     runner = Runner(stack.repo, doc)
@@ -325,8 +370,125 @@ async def test_a_plain_push_keeps_todays_incremental_review(stack: Stack) -> Non
     ctx, _, _ = await _context(stack, head=head, base=stack.parent, runner=runner, reviews=reviews)
     result = await handle_review(ctx)
     assert result.status == "succeeded"
+    assert runner.prepared[0]["scope"].delta is False
     assert result.result["rescope"]["applies"] is False
-    assert "Base change" not in reviews.ingested[0]["summary"]
+    assert result.result["rescope"]["reason"] == "linear_push"
+    assert "Incremental review" not in reviews.ingested[0]["summary"]
+
+
+async def test_delta_rounds_off_still_narrows_a_rebase(stack: Stack, monkeypatch) -> None:
+    monkeypatch.setenv("REVIEW_DELTA_ROUNDS", "off")
+    new_base = stack.squash_parent()
+    stack.rebase_child_onto(new_base)
+    head = commit(stack.repo, "fix", b__py=edit(stack.child_lines, 20, "b more"))
+    runner = Runner(stack.repo, review_doc(run_id="r", head_sha=head, number=7, findings=[]))
+    ctx, _, _ = await _context(
+        stack, head=head, base=new_base, runner=runner, reviews=Reviews(_previous(stack))
+    )
+    result = await handle_review(ctx)
+    assert result.result["rescope"]["reason"] == "rebased"
+    assert result.result["rescope"]["files"] == ["b.py"]
+
+
+async def test_a_plain_push_with_no_change_of_its_own_reviews_nothing(stack: Stack) -> None:
+    git(stack.repo, "commit", "-q", "--allow-empty", "-m", "empty")
+    head = git(stack.repo, "rev-parse", "HEAD")
+    runner = Runner(stack.repo)
+    reviews = Reviews(_previous(stack))
+    ctx, jobs, poster = await _context(
+        stack, head=head, base=stack.parent, runner=runner, reviews=reviews
+    )
+    result = await handle_review(ctx)
+    assert (result.status, result.reason) == ("skipped", rebase.NO_OWN_CHANGE)
+    assert runner.ran == 0 and poster.published == []
+    # The earlier review carries over to the new head, so the head counts as reviewed.
+    [restack] = reviews.ingested
+    assert restack["head_sha"] == head and restack["mode"] == "incremental"
+    assert result.result["restack_run_id"] == "new-1"
+
+
+@pytest.mark.parametrize("how", ["opened", "review_full_command", "review_command"])
+async def test_a_full_review_or_a_command_is_never_narrowed(stack: Stack, how: str) -> None:
+    head = commit(stack.repo, "add c", c__py=["c one"])
+    runner = Runner(stack.repo, review_doc(run_id="run-full", head_sha=head, number=7))
+    ctx, jobs, _ = await _context(
+        stack, head=head, base=stack.parent, runner=runner, reviews=Reviews(_previous(stack))
+    )
+    if how != "review_command":
+        jobs.runs["run-new"]["mode"] = "full"
+    if how != "opened":
+        ctx = replace(ctx, job={**ctx.job, "dedupe_key": ctx.job["dedupe_key"] + ":command"})
+    result = await handle_review(ctx)
+    assert result.status == "succeeded" and runner.ran == 1
+    assert "scope" not in runner.prepared[0]
+    assert "rescope" not in (result.result or {})
+
+
+async def test_the_first_review_of_a_pr_is_never_narrowed(stack: Stack) -> None:
+    class NoRuns(Reviews):
+        async def list_runs(self, **kw):
+            return []
+
+    runner = Runner(stack.repo, review_doc(run_id="run-1", head_sha=stack.child, number=7))
+    ctx, _, _ = await _context(
+        stack, head=stack.child, base=stack.parent, runner=runner, reviews=NoRuns({})
+    )
+    result = await handle_review(ctx)
+    assert result.status == "succeeded" and runner.ran == 1
+    assert "scope" not in runner.prepared[0]
+
+
+def _coverage_failed(stack: Stack) -> dict:
+    return {
+        **_previous(stack),
+        "status": "degraded",
+        "status_reason": "coverage_failed",
+        "coverage": [
+            {"path": "a.py", "status": "reviewed", "reason": None},
+            {"path": "b.py", "status": "failed", "reason": "in no shard (the 4-run ceiling)"},
+        ],
+    }
+
+
+async def test_a_push_after_a_coverage_failed_review_adds_its_unreviewed_files(
+    stack: Stack,
+) -> None:
+    head = commit(stack.repo, "add c", c__py=["c one"])
+    runner = Runner(stack.repo, review_doc(run_id="r", head_sha=head, number=7, findings=[]))
+    reviews = Reviews(_coverage_failed(stack), status="degraded")
+    ctx, _, _ = await _context(stack, head=head, base=stack.parent, runner=runner, reviews=reviews)
+    result = await handle_review(ctx)
+    assert result.status == "succeeded" and runner.ran == 1
+    assert runner.prepared[0]["scope"].missed == ("b.py",)
+    assert result.result["rescope"]["files"] == ["b.py", "c.py"]
+    assert result.result["rescope"]["missed_count"] == 1
+
+
+async def test_a_push_after_a_coverage_failed_review_missing_a_file_runs_unscoped(
+    stack: Stack,
+) -> None:
+    head = commit(stack.repo, "add c", c__py=["c one"])
+    previous = _coverage_failed(stack)
+    previous["coverage"] = [{"path": "a.py", "status": "failed", "reason": "timeout"}]  # no b.py
+    runner = Runner(stack.repo, review_doc(run_id="r", head_sha=head, number=7, findings=[]))
+    reviews = Reviews(previous, status="degraded")
+    ctx, _, _ = await _context(stack, head=head, base=stack.parent, runner=runner, reviews=reviews)
+    result = await handle_review(ctx)
+    assert result.status == "succeeded" and runner.ran == 1
+    assert result.result["rescope"]["applies"] is False
+    assert result.result["rescope"]["reason"] == rebase.BASELINE_DEGRADED
+
+
+async def test_a_rebase_after_a_coverage_failed_review_runs_unscoped(stack: Stack) -> None:
+    new_base = stack.squash_parent()
+    head = stack.rebase_child_onto(new_base)
+    runner = Runner(stack.repo, review_doc(run_id="r", head_sha=head, number=7, findings=[]))
+    reviews = Reviews(_coverage_failed(stack), status="degraded")
+    ctx, _, _ = await _context(stack, head=head, base=new_base, runner=runner, reviews=reviews)
+    result = await handle_review(ctx)
+    assert result.status == "succeeded" and runner.ran == 1
+    assert result.result["rescope"]["applies"] is False
+    assert result.result["rescope"]["reason"] == rebase.BASELINE_DEGRADED
 
 
 async def test_the_kill_switch_keeps_todays_review(stack: Stack, monkeypatch) -> None:
@@ -601,7 +763,9 @@ async def test_an_ensemble_review_of_a_rebased_stacked_child_is_rescoped(
     )
     await handle_review(ctx)
     kw = runner.prepared[0]
-    assert kw["policy"] is policy and kw["scope"] == rebase.ScopeRequest(stack.parent, stack.child)
+    assert kw["policy"] is policy and kw["scope"] == rebase.ScopeRequest(
+        stack.parent, stack.child, delta=True
+    )
 
 
 async def test_a_retarget_whose_rescope_failed_ends_skipped_and_keeps_the_reaction(
