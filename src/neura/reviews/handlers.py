@@ -564,6 +564,8 @@ async def _scope_request(
     Incremental reviews and retarget jobs, ensemble policies included (every pass pack is
     narrowed the same way); never a follow-up that combines held runs (the staging rollout owns
     those), and never an explicit ``@platform review`` command, which reviews what was asked.
+    A plain push is narrowed too while ``REVIEW_DELTA_ROUNDS`` is on (LIVE-CONTRACT A9), also
+    after a ``coverage_failed`` review, whose unreviewed files then join the scope.
     """
     if not rebase.enabled() or held or str(ctx.job.get("dedupe_key", "")).endswith(":command"):
         return None, None
@@ -589,7 +591,10 @@ async def _scope_request(
     except Exception:
         log.warning("reviews.rescope_previous_unknown", job_id=ctx.job["id"], exc_info=True)
         return None, None
-    if previous.get("status") != "completed" or not (doc or {}).get("coverage"):
+    delta = rebase.delta_rounds_enabled() and not retarget
+    partial = previous.get("status") != "completed" or not (doc or {}).get("coverage")
+    missed = rebase.missed_files(previous.get("status"), doc) if partial and delta else None
+    if partial and missed is None:
         log.info(
             rebase.BASELINE_DEGRADED,
             job_id=ctx.job["id"],
@@ -606,6 +611,8 @@ async def _scope_request(
             prev_base=base,
             prev_head=head,
             force=retarget,
+            delta=delta,
+            missed=missed,
             previous=doc,
             previous_run_id=str(previous["id"]) if previous.get("id") else None,
         ),

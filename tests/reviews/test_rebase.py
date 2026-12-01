@@ -77,6 +77,115 @@ def test_a_plain_push_on_the_same_base_keeps_todays_review(stack: Stack) -> None
     assert not d.applies and d.reason == "linear_push"
 
 
+# ----------------------------------------------------------------- delta-only rounds (A9)
+
+
+def _push(stack: Stack, **req) -> rb.ScopeRequest:
+    return rb.ScopeRequest(stack.parent, stack.child, delta=True, **req)
+
+
+def test_a_plain_push_narrows_to_the_files_whose_diff_changed(stack: Stack) -> None:
+    head = commit(stack.repo, "add c", c__py=["c one", "c two"])
+    d = rb.decide_scope(stack.repo, _push(stack), stack.parent, head)
+    assert d.applies and d.reason == rb.PUSH and d.ancestor
+    assert d.files == ("c.py",) and d.skip is None  # b.py's diff is the one reviewed before
+    head = commit(stack.repo, "edit b", b__py=edit(stack.child_lines, 25, "b push"))
+    d = rb.decide_scope(stack.repo, _push(stack), stack.parent, head)
+    assert d.files == ("b.py", "c.py")
+
+
+def test_a_plain_push_after_the_base_branch_moved_on_is_still_a_push(stack: Stack) -> None:
+    # The base branch tip moves without being merged in: the merge base is unchanged.
+    stack.checkout("parent")
+    tip = commit(stack.repo, "parent moves on", a__py=edit(stack.parent_lines, 25, "a later"))
+    stack.checkout("child")
+    head = commit(stack.repo, "add c", c__py=["c one"])
+    d = rb.decide_scope(stack.repo, _push(stack), tip, head)
+    assert d.reason == rb.PUSH and d.files == ("c.py",)
+
+
+def test_a_plain_push_with_no_change_of_its_own_reviews_nothing(stack: Stack) -> None:
+    git(stack.repo, "commit", "-q", "--allow-empty", "-m", "empty")
+    head = git(stack.repo, "rev-parse", "HEAD")
+    d = rb.decide_scope(stack.repo, _push(stack), stack.parent, head)
+    assert d.applies and d.reason == rb.PUSH
+    assert d.files == () and d.skip == rb.NO_OWN_CHANGE
+
+
+def test_the_same_head_is_not_a_push(stack: Stack) -> None:
+    d = rb.decide_scope(stack.repo, _push(stack), stack.parent, stack.child)
+    assert not d.applies and d.reason == "linear_push"
+
+
+def test_a_push_after_a_partial_review_adds_the_files_it_did_not_review(stack: Stack) -> None:
+    head = commit(stack.repo, "add c", c__py=["c one"])
+    req = _push(stack, missed=("b.py", "gone.py"))  # gone.py is no longer in the PR diff
+    d = rb.decide_scope(stack.repo, req, stack.parent, head)
+    assert d.files == ("b.py", "c.py") and d.missed == ("b.py",)
+    assert d.record()["missed_count"] == 1
+
+
+def test_a_partial_review_is_not_narrowed_after_a_rebase(stack: Stack) -> None:
+    new_base = stack.squash_parent()
+    head = stack.rebase_child_onto(new_base)
+    d = rb.decide_scope(stack.repo, _push(stack, missed=("b.py",)), new_base, head)
+    assert not d.applies and d.reason == rb.BASELINE_DEGRADED
+
+
+def test_a_push_keeps_findings_on_its_files_and_drops_the_rest(stack: Stack) -> None:
+    head = commit(stack.repo, "edit b", b__py=edit(stack.child_lines, 25, "b push"))
+    d = rb.decide_scope(stack.repo, _push(stack), stack.parent, head)
+    doc = {
+        "head_sha": head,
+        "findings": [
+            _finding("b.py", 25, "b push", "fp-new"),
+            _finding("b.py", 10, "b child change", "fp-own"),
+            _finding("b.py", 2, "b line 2", "fp-base"),
+            _finding("a.py", 5, "a parent change", "fp-outside"),
+        ],
+    }
+    out, dropped = rb.filter_findings(stack.repo, doc, d, keep_base_code=False)
+    assert [f["fingerprint"] for f in out["findings"]] == ["fp-new", "fp-own"]
+    assert {x["fingerprint"] for x in dropped} == {"fp-base", "fp-outside"}
+
+
+def test_missed_files_reads_only_a_coverage_failed_review() -> None:
+    cov = [
+        {"path": "a.py", "status": "reviewed"},
+        {"path": "b.py", "status": "failed", "reason": "over the shard ceiling"},
+        {"path": "c.py", "status": "excluded", "reason": "generated"},
+    ]
+    doc = {"status_reason": "coverage_failed", "coverage": cov}
+    assert rb.missed_files("degraded", doc) == ("b.py",)
+    assert rb.missed_files("completed", doc) is None
+    assert rb.missed_files("failed", doc) is None
+    assert rb.missed_files("degraded", {**doc, "status_reason": "timeout"}) is None
+    assert rb.missed_files("degraded", {**doc, "coverage": cov[:1]}) is None
+    assert rb.missed_files("degraded", None) is None
+
+
+def test_delta_rounds_flag_defaults_on() -> None:
+    assert rb.delta_rounds_enabled({})
+    assert rb.delta_rounds_enabled({"REVIEW_DELTA_ROUNDS": "on"})
+    for off in ("off", "0", "false", "OFF "):
+        assert not rb.delta_rounds_enabled({"REVIEW_DELTA_ROUNDS": off})
+
+
+def test_the_push_summary_names_the_previous_head(stack: Stack) -> None:
+    head = commit(stack.repo, "add c", c__py=["c one"])
+    d = rb.decide_scope(stack.repo, _push(stack, missed=("b.py",)), stack.parent, head)
+    summary = rb.scope_summary({"summary": "ok"}, d)["summary"]
+    assert "Incremental review: reviewed the 2 file(s)" in summary
+    assert f"`{stack.child[:12]}`" in summary and "did not get to (1)" in summary
+    assert "Base change" not in summary
+
+
+def test_the_push_scope_note_says_new_commits(tmp_path: Path) -> None:
+    md = rb.scope_markdown("pack", ["c.py"], rb.PUSH)
+    assert md.startswith("## 0. Review scope") and "New commits were pushed" in md
+    assert "stacked on merged" not in md
+
+
 def test_missing_previous_commits_fall_back_to_todays_review(stack: Stack) -> None:
     d = rb.decide_scope(
         stack.repo, rb.ScopeRequest("f" * 40, stack.child), stack.parent, stack.child
