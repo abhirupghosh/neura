@@ -104,6 +104,18 @@ def test_a_plain_push_after_the_base_branch_moved_on_is_still_a_push(stack: Stac
     assert d.reason == rb.PUSH and d.files == ("c.py",)
 
 
+def test_a_push_that_moves_an_identical_edit_is_still_reviewed(stack: Stack) -> None:
+    # The same added line, first after line 25 and then after line 30: the PR diff's +/- lines
+    # are identical, but the file changed, so the push must review it.
+    lines = stack.child_lines
+    first = commit(stack.repo, "insert", b__py=[*lines[:25], "inserted", *lines[25:]])
+    moved = commit(stack.repo, "move it", b__py=[*lines[:30], "inserted", *lines[30:]])
+    d = rb.decide_scope(
+        stack.repo, rb.ScopeRequest(stack.parent, first, delta=True), stack.parent, moved
+    )
+    assert d.reason == rb.PUSH and d.files == ("b.py",) and d.skip is None
+
+
 def test_a_plain_push_with_no_change_of_its_own_reviews_nothing(stack: Stack) -> None:
     git(stack.repo, "commit", "-q", "--allow-empty", "-m", "empty")
     head = git(stack.repo, "rev-parse", "HEAD")

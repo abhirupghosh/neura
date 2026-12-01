@@ -361,12 +361,21 @@ def decide_scope(mirror: Path, req: ScopeRequest, base: str, head: str) -> Scope
         log.info("reviews.rescope_partial_uncovered", uncovered=len(set(before) - req.covered))
         return ScopeDecision(applies=False, reason=BASELINE_DEGRADED, ancestor=ancestor)
     after = file_patches(mirror, mb_new, head)
-    # A binary patch carries no lines to compare, so its blobs decide below.
-    changed = sorted(
-        p
-        for p, patch in after.items()
-        if patch.binary or before.get(p) is None or before[p].signature() != patch.signature()
-    )
+    if reason == PUSH:
+        # Same merge base: a file needs review again exactly when its content at the new head
+        # differs from the previous head. Comparing +/- line signatures instead would miss an
+        # identical edit moved to another place in the file (the signature ignores positions).
+        paths = sorted(after)
+        heads_new_all = blob_ids(mirror, head, paths)
+        heads_old_all = blob_ids(mirror, req.prev_head, paths)
+        changed = [p for p in paths if heads_new_all.get(p) != heads_old_all.get(p)]
+    else:
+        # A binary patch carries no lines to compare, so its blobs decide below.
+        changed = sorted(
+            p
+            for p, patch in after.items()
+            if patch.binary or before.get(p) is None or before[p].signature() != patch.signature()
+        )
     files: list[str] = []
     if changed:
         heads_new = blob_ids(mirror, head, changed)
