@@ -169,6 +169,74 @@ async def test_live_choice_counts_the_packs_in_scope_files(bridge, history, monk
         prepared.cleanup()
 
 
+@pytest.fixture
+def big_history(tmp_path: Path) -> dict[str, str | Path]:
+    """base -> a (three source files, a lockfile, a rename) -> b (one file changed again)."""
+    work = tmp_path / "big"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "main")
+    _git(work, "config", "user.email", "t@example.com")
+    _git(work, "config", "user.name", "t")
+    (work / "old_name.py").write_text("y = 2\n" * 20)
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "base")
+    base = _git(work, "rev-parse", "HEAD")
+    for name in ("one.py", "two.py", "three.py"):
+        (work / name).write_text(f"{name.split('.')[0]} = 1\n")
+    (work / "uv.lock").write_text("lock\n")
+    _git(work, "mv", "old_name.py", "new_name.py")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "a")
+    a = _git(work, "rev-parse", "HEAD")
+    (work / "one.py").write_text("one = 2\n")
+    _git(work, "commit", "-q", "-am", "b")
+    b = _git(work, "rev-parse", "HEAD")
+    return {"work": work, "base": base, "a": a, "b": b}
+
+
+def test_pr_in_scope_files_counts_the_whole_pr_with_the_packers_exclusions(big_history) -> None:
+    work, base = Path(big_history["work"]), str(big_history["base"])
+    # one, two, three and the rename; the lockfile is excluded.
+    assert rb.pr_in_scope_files(work, base, str(big_history["b"])) == 4
+    assert rb.pr_in_scope_files(work, str(big_history["a"]), str(big_history["b"])) == 1
+    assert rb.pr_in_scope_files(work, base, "0" * 40) is None
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_round_of_a_huge_pr_stays_on_sol(
+    tmp_path, big_history, monkeypatch
+) -> None:
+    # The follow-up packs a..b (one file), under the threshold; the PR has four in-scope files.
+    # Deciding on the narrowed pack would switch Sol to Opus mid-session.
+    real_fetch = rb.fetch_mirror
+
+    def local_fetch(repo, token, dest, refs, *, url=None, optional_refs=()):
+        return real_fetch(
+            repo, token, dest, refs, url=str(big_history["work"]), optional_refs=optional_refs
+        )
+
+    async def token(installation_id, repo):
+        return "unused"
+
+    monkeypatch.setattr(rb, "fetch_mirror", local_fetch)
+    monkeypatch.setattr(live_model_policy, "HUGE_PR_FILES", 3)
+    bridge = rb.RunnerBridge(token_provider=token, scratch_root=tmp_path / "scratch")
+    a = str(big_history["a"])
+    prepared = await _prepare(bridge, big_history, since_sha=a, extra_refs=[a], mode="incremental")
+    try:
+        assert prepared.pack_base == a
+        manifest = json.loads((prepared.job.pack_dir / rb.PACK_MANIFEST).read_text())
+        assert [f["path"] for f in manifest["files"]] == ["one.py"]
+        assert prepared.choice.in_scope_files == 4
+        assert (prepared.choice.reason, prepared.job.reviewer, prepared.job.model) == (
+            "huge_pr",
+            "codex",
+            "gpt-6.1-sol",
+        )
+    finally:
+        prepared.cleanup()
+
+
 def test_in_scope_files_skip_excluded_files(tmp_path: Path) -> None:
     files = [
         {"path": "a.py", "scope": "review"},

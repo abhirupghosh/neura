@@ -47,6 +47,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import structlog
@@ -434,6 +435,39 @@ def _has_commit(mirror: Path, sha: str) -> bool:
     return has_commit(mirror, sha)
 
 
+def pr_in_scope_files(mirror: Path, base_sha: str, head_sha: str) -> int | None:
+    """The PR's in-scope files over ``base...head``, whatever narrower pack this round builds.
+
+    The huge-PR route must not depend on a round's narrowing (a follow-up's ``since_sha`` pack
+    or a rescope), or rounds of one PR would switch CLI mid-session. Files the packer excludes
+    (binary, lockfiles, generated or vendored code) are left out with the packer's own rule.
+    None when git or the packer rule fails.
+    """
+    try:
+        from neura_review.packer.pack import exclusion_reason
+
+        out = procs.run(
+            ["git", "diff", "--numstat", "-z", "-M", f"{base_sha}...{head_sha}", "--"],
+            cwd=mirror,
+            timeout=60,
+        )
+        fields = out.stdout.decode("utf-8", errors="replace").split("\0")
+        count, i = 0, 0
+        while i < len(fields) and fields[i]:
+            added, deleted, path = fields[i].split("\t", 2)
+            if not path:  # a rename: the old and new paths follow as their own fields
+                path, i = fields[i + 2], i + 3
+            else:
+                i += 1
+            binary = added == "-" and deleted == "-"
+            if exclusion_reason(SimpleNamespace(path=path, binary=binary)) is None:
+                count += 1
+        return count
+    except Exception:
+        log.warning("reviews.pr_in_scope_files_failed", exc_info=True)
+        return None
+
+
 def _author_commits(
     mirror: Path, base_sha: str, head_sha: str
 ) -> tuple[list[tuple[str, str]], bool]:
@@ -645,6 +679,7 @@ class RunnerBridge:
                         skip=decision.skip,
                         mirror=mirror,
                     )
+            in_scope_files = pr_in_scope_files(mirror, base_sha, head_sha)
             pack_dir = workdir / "pack"
             argv = [
                 self.python,
@@ -680,6 +715,8 @@ class RunnerBridge:
                     raise PackInputsMissingError(error)
                 raise PackFailedError(error)
             pack_inputs = read_pack_inputs(pack_dir, self.review_inputs)
+            if in_scope_files is None and pack_base == base_sha:
+                in_scope_files = read_pack_in_scope_files(pack_dir)  # before any rescope
             log.info("reviews.pack_inputs", job_id=job_id, repo=repo, pack_inputs=pack_inputs)
             if decision is not None and decision.applies:
                 from neura.reviews.rebase import NO_OWN_CHANGE, restrict_pack
@@ -708,7 +745,7 @@ class RunnerBridge:
                 commits,
                 truncated=truncated,
                 reviewer_override=pin.agent if pin is not None else self.reviewer_override,
-                in_scope_files=read_pack_in_scope_files(pack_dir),
+                in_scope_files=in_scope_files,
             )
             if pin is not None:
                 choice = replace(
