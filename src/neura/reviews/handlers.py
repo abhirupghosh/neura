@@ -613,6 +613,7 @@ async def _scope_request(
             force=retarget,
             delta=delta,
             missed=missed,
+            covered=rebase.coverage_paths(doc) if missed is not None else frozenset(),
             previous=doc,
             previous_run_id=str(previous["id"]) if previous.get("id") else None,
         ),

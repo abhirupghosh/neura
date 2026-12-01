@@ -464,6 +464,21 @@ async def test_a_push_after_a_coverage_failed_review_adds_its_unreviewed_files(
     assert result.result["rescope"]["missed_count"] == 1
 
 
+async def test_a_push_after_a_coverage_failed_review_missing_a_file_runs_unscoped(
+    stack: Stack,
+) -> None:
+    head = commit(stack.repo, "add c", c__py=["c one"])
+    previous = _coverage_failed(stack)
+    previous["coverage"] = [{"path": "a.py", "status": "failed", "reason": "timeout"}]  # no b.py
+    runner = Runner(stack.repo, review_doc(run_id="r", head_sha=head, number=7, findings=[]))
+    reviews = Reviews(previous, status="degraded")
+    ctx, _, _ = await _context(stack, head=head, base=stack.parent, runner=runner, reviews=reviews)
+    result = await handle_review(ctx)
+    assert result.status == "succeeded" and runner.ran == 1
+    assert result.result["rescope"]["applies"] is False
+    assert result.result["rescope"]["reason"] == rebase.BASELINE_DEGRADED
+
+
 async def test_a_rebase_after_a_coverage_failed_review_runs_unscoped(stack: Stack) -> None:
     new_base = stack.squash_parent()
     head = stack.rebase_child_onto(new_base)

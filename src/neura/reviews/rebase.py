@@ -109,7 +109,9 @@ def missed_files(status: str | None, doc: Mapping[str, Any] | None) -> tuple[str
 
     Only a ``degraded`` run whose ``status_reason`` is ``coverage_failed`` qualifies: it finished
     and its coverage says which files it did not review (``failed``, for example files over the
-    shard ceiling). Any other degraded or failed run leaves the next review unscoped.
+    shard ceiling). Any other degraded or failed run leaves the next review unscoped. A file the
+    coverage does not list at all is not trusted either: :func:`decide_scope` narrows only when
+    the coverage (:func:`coverage_paths`) lists every file of the previous PR diff.
     """
     if status != "degraded" or not isinstance(doc, Mapping):
         return None
@@ -121,6 +123,17 @@ def missed_files(status: str | None, doc: Mapping[str, Any] | None) -> tuple[str
         if isinstance(c, Mapping) and c.get("status") == "failed" and c.get("path")
     }
     return tuple(sorted(failed)) or None
+
+
+def coverage_paths(doc: Mapping[str, Any] | None) -> frozenset[str]:
+    """Every path a review document's coverage lists, whatever its status."""
+    if not isinstance(doc, Mapping):
+        return frozenset()
+    return frozenset(
+        str(c["path"])
+        for c in doc.get("coverage") or []
+        if isinstance(c, Mapping) and c.get("path")
+    )
 
 
 def is_noop_skip(status: str | None, reason: str | None) -> bool:
@@ -153,6 +166,9 @@ class ScopeRequest:
     missed: tuple[str, ...] | None = None
     """Set when the previous review was partial (:func:`missed_files`): only a plain push narrows
     from it, and these files join its scope."""
+    covered: frozenset[str] = field(default_factory=frozenset, compare=False)
+    """With ``missed``: every path the partial review's coverage lists. A file of the previous
+    PR diff missing from it (a self-check failure) leaves the review unscoped."""
     previous: Mapping[str, Any] | None = field(default=None, compare=False, repr=False)
     """The previous review document: its open findings outside the scope are carried forward."""
     previous_run_id: str | None = field(default=None, compare=False)
@@ -339,6 +355,11 @@ def decide_scope(mirror: Path, req: ScopeRequest, base: str, head: str) -> Scope
         return ScopeDecision(applies=False, reason=BASELINE_DEGRADED, ancestor=ancestor)
 
     before = file_patches(mirror, mb_prev, req.prev_head)
+    if req.missed is not None and set(before) - req.covered:
+        # The partial review did not account for every file (a narrowed round, or a model that
+        # left files out of its coverage): nothing says those were reviewed.
+        log.info("reviews.rescope_partial_uncovered", uncovered=len(set(before) - req.covered))
+        return ScopeDecision(applies=False, reason=BASELINE_DEGRADED, ancestor=ancestor)
     after = file_patches(mirror, mb_new, head)
     # A binary patch carries no lines to compare, so its blobs decide below.
     changed = sorted(
@@ -538,7 +559,9 @@ def _already_reviewed_sync(
         if to_base is None:
             out.append(True)
             continue
-        if keep_base_code:
+        if keep_base_code or decision.reason == PUSH:
+            # A push round keeps findings on unchanged lines of a file it changed: they are
+            # evidence of what the pushed change broke (no base or parent code moved in).
             out.append(False)
             continue
         fb = to_base.get(path)

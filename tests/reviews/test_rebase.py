@@ -119,7 +119,8 @@ def test_the_same_head_is_not_a_push(stack: Stack) -> None:
 
 def test_a_push_after_a_partial_review_adds_the_files_it_did_not_review(stack: Stack) -> None:
     head = commit(stack.repo, "add c", c__py=["c one"])
-    req = _push(stack, missed=("b.py", "gone.py"))  # gone.py is no longer in the PR diff
+    # gone.py is no longer in the PR diff
+    req = _push(stack, missed=("b.py", "gone.py"), covered=frozenset({"b.py", "gone.py"}))
     d = rb.decide_scope(stack.repo, req, stack.parent, head)
     assert d.files == ("b.py", "c.py") and d.missed == ("b.py",)
     assert d.record()["missed_count"] == 1
@@ -132,7 +133,30 @@ def test_a_partial_review_is_not_narrowed_after_a_rebase(stack: Stack) -> None:
     assert not d.applies and d.reason == rb.BASELINE_DEGRADED
 
 
-def test_a_push_keeps_findings_on_its_files_and_drops_the_rest(stack: Stack) -> None:
+def test_a_partial_review_that_left_a_file_out_of_its_coverage_is_not_narrowed(
+    stack: Stack,
+) -> None:
+    """coverage_failed can hide an output_check failure: a file with no coverage entry at all
+    was not reviewed, so the push round must not treat it as reviewed before."""
+    head = commit(stack.repo, "add c", c__py=["c one"])
+    req = _push(stack, missed=("x.py",), covered=frozenset({"x.py"}))  # b.py is not listed
+    d = rb.decide_scope(stack.repo, req, stack.parent, head)
+    assert not d.applies and d.reason == rb.BASELINE_DEGRADED
+
+
+def test_coverage_paths_lists_every_status() -> None:
+    doc = {
+        "coverage": [
+            {"path": "a.py", "status": "reviewed"},
+            {"path": "b.py", "status": "failed", "reason": "x"},
+            {"status": "reviewed"},
+        ]
+    }
+    assert rb.coverage_paths(doc) == frozenset({"a.py", "b.py"})
+    assert rb.coverage_paths(None) == frozenset()
+
+
+def test_a_push_keeps_findings_in_the_files_it_changed_and_drops_the_rest(stack: Stack) -> None:
     head = commit(stack.repo, "edit b", b__py=edit(stack.child_lines, 25, "b push"))
     d = rb.decide_scope(stack.repo, _push(stack), stack.parent, head)
     doc = {
@@ -145,8 +169,9 @@ def test_a_push_keeps_findings_on_its_files_and_drops_the_rest(stack: Stack) -> 
         ],
     }
     out, dropped = rb.filter_findings(stack.repo, doc, d, keep_base_code=False)
-    assert [f["fingerprint"] for f in out["findings"]] == ["fp-new", "fp-own"]
-    assert {x["fingerprint"] for x in dropped} == {"fp-base", "fp-outside"}
+    # An unchanged line of a changed file stays: the push may have broken it.
+    assert [f["fingerprint"] for f in out["findings"]] == ["fp-new", "fp-own", "fp-base"]
+    assert {x["fingerprint"] for x in dropped} == {"fp-outside"}
 
 
 def test_missed_files_reads_only_a_coverage_failed_review() -> None:
@@ -173,7 +198,8 @@ def test_delta_rounds_flag_defaults_on() -> None:
 
 def test_the_push_summary_names_the_previous_head(stack: Stack) -> None:
     head = commit(stack.repo, "add c", c__py=["c one"])
-    d = rb.decide_scope(stack.repo, _push(stack, missed=("b.py",)), stack.parent, head)
+    req = _push(stack, missed=("b.py",), covered=frozenset({"b.py"}))
+    d = rb.decide_scope(stack.repo, req, stack.parent, head)
     summary = rb.scope_summary({"summary": "ok"}, d)["summary"]
     assert "Incremental review: reviewed the 2 file(s)" in summary
     assert f"`{stack.child[:12]}`" in summary and "did not get to (1)" in summary
