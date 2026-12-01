@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from neura.reviews.live_model_policy import choose_live_review
+from neura.reviews.live_model_policy import HUGE_PR_FILES, choose_live_review
 
 _OPUS = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 _CODEX = "Co-Authored-By: Codex <noreply@openai.com>"
@@ -223,3 +223,48 @@ def test_decision_record_preserves_model_and_commit_evidence() -> None:
     assert record["evidence"] == ((commits[0][0], "opus"),)
     assert record["reason"] == selection.reason
     assert record["policy"]
+
+
+@pytest.mark.parametrize("author_marker", [None, _CODEX, _OPUS, _SONNET])
+def test_huge_pr_goes_to_sol_whoever_wrote_it(author_marker: str | None) -> None:
+    selection = choose_live_review(_commits(author_marker), in_scope_files=HUGE_PR_FILES + 1)
+
+    assert (selection.reviewer, selection.model, selection.effort) == (
+        "codex",
+        "gpt-6.1-sol",
+        "medium",
+    )
+    assert selection.reason == "huge_pr"
+    assert selection.record()["in_scope_files"] == HUGE_PR_FILES + 1
+
+
+def test_huge_pr_rule_covers_truncated_history() -> None:
+    selection = choose_live_review(_commits(_CODEX), truncated=True, in_scope_files=1000)
+
+    assert (selection.reviewer, selection.reason) == ("codex", "huge_pr")
+
+
+@pytest.mark.parametrize("files", [None, 0, 1, HUGE_PR_FILES])
+def test_pr_at_or_under_the_threshold_keeps_the_author_rule(files: int | None) -> None:
+    selection = choose_live_review(_commits(_CODEX), in_scope_files=files)
+
+    assert (selection.reviewer, selection.model) == ("claude", "claude-opus-5-5")
+    assert selection.reason != "huge_pr"
+    assert selection.in_scope_files == files
+
+
+def test_explicit_override_beats_the_huge_pr_rule() -> None:
+    selection = choose_live_review(
+        _commits(_CODEX), reviewer_override="claude", in_scope_files=HUGE_PR_FILES * 10
+    )
+
+    assert (selection.reviewer, selection.model, selection.effort) == (
+        "claude",
+        "claude-opus-5-5",
+        "medium",
+    )
+    assert selection.reason == "explicit_reviewer_override"
+
+
+def test_threshold_is_about_three_hundred_files() -> None:
+    assert HUGE_PR_FILES == 300

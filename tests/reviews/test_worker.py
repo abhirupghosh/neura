@@ -94,6 +94,7 @@ class _Runner:
             usage=self.usage,
             session=self.session,
             sandbox=self.sandbox,
+            duration_s=754.3216,
         )
 
 
@@ -158,6 +159,27 @@ async def test_review_job_end_to_end(monkeypatch) -> None:
     assert runner.cleaned == 1
     assert sessions.started[0]["origin_run_id"] == "ingested-1"
     assert jobs.runs["run-1"]["status"] == "running"  # the ingest closes it as fulfilled
+
+
+@pytest.mark.asyncio
+async def test_review_run_stores_the_runner_usage_and_duration() -> None:
+    usage = SimpleNamespace(
+        input_tokens=1000,
+        output_tokens=250,
+        cache_write_tokens=40,
+        cache_read_tokens=9000,
+        turns=7,
+        cost_usd=1.2345678,
+    )
+    worker, jobs, poster, reviews, *_ = await _setup(usage=usage)
+    assert (await worker.poll_once()).status == "succeeded"
+    run = reviews.ingested[0]
+    assert (run.tokens_in, run.tokens_out, run.cost_usd, run.duration_ms) == (
+        1040,
+        250,
+        1.234568,
+        754322,
+    )
 
 
 @pytest.mark.asyncio

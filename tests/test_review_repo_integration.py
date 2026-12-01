@@ -37,7 +37,7 @@ from neura.db.repositories.review_repo import (
     attach_replies,
 )
 from neura.reviews.fingerprint import fingerprint as compute_fingerprint
-from neura.reviews.ingest import prepare_ingest
+from neura.reviews.ingest import prepare_ingest, run_telemetry
 from neura.reviews.validation import validate_review
 from tests.reviews.helpers import finding, review_doc
 
@@ -146,6 +146,33 @@ async def test_pack_inputs_round_trip_and_default_to_null(repo, repo_name) -> No
     assert await repo.get_pack_inputs(first.run["id"]) == pack_inputs
     assert await repo.get_pack_inputs(second.run["id"]) is None
     assert await repo.set_pack_inputs(str(uuid.uuid4()), pack_inputs) is False
+
+
+async def test_run_telemetry_is_stored_and_defaults_to_null(repo, repo_name, db) -> None:
+    telemetry = run_telemetry(
+        {"tokens_in": 1040, "tokens_out": 250, "cost_usd": 1.2345678}, 754.3216
+    )
+    first = await _ingest(repo, review_doc(repo=repo_name), telemetry=telemetry)
+    second = await _ingest(repo, review_doc(repo=repo_name), attempt=2)
+    assert db.pool is not None
+    async with db.pool.acquire() as conn:
+        rows = {
+            str(r["id"]): r
+            for r in await conn.fetch(
+                "SELECT id, tokens_in, tokens_out, cost_usd, duration_ms FROM review_runs "
+                "WHERE repo = $1",
+                repo_name.lower(),
+            )
+        }
+    stored = rows[str(first.run["id"])]
+    assert (stored["tokens_in"], stored["tokens_out"], stored["duration_ms"]) == (
+        1040,
+        250,
+        754322,
+    )
+    assert str(stored["cost_usd"]) == "1.234568"
+    empty = rows[str(second.run["id"])]
+    assert [empty[k] for k in ("tokens_in", "tokens_out", "cost_usd", "duration_ms")] == [None] * 4
 
 
 async def test_replay_is_a_no_op_and_a_changed_document_conflicts(repo, repo_name) -> None:

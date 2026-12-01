@@ -122,6 +122,10 @@ class NewReviewRun:
     prompt_versions: dict[str, str] | None = None
     trigger: ReviewTrigger | None = None
     ingested_by: str | None = None
+    tokens_in: int | None = None
+    tokens_out: int | None = None
+    cost_usd: float | None = None
+    duration_ms: int | None = None
 
 
 @dataclass(frozen=True)
