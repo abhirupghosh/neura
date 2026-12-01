@@ -313,7 +313,7 @@ def added_lines(mirror: Path, old: str, new: str) -> dict[str, frozenset[int]]:
 
 
 def blob_ids(mirror: Path, rev: str, paths: Sequence[str]) -> dict[str, str]:
-    """``path -> blob id`` at ``rev`` (absent paths are missing from the result)."""
+    """``path -> "<mode> <blob id>"`` at ``rev`` (absent paths are missing from the result)."""
     if not paths:
         return {}
     out: dict[str, str] = {}
@@ -325,7 +325,9 @@ def blob_ids(mirror: Path, rev: str, paths: Sequence[str]) -> dict[str, str]:
             if sep:
                 parts = meta.split()
                 if len(parts) == 3:
-                    out[path] = parts[2]
+                    out[path] = (
+                        f"{parts[0]} {parts[2]}"  # mode and blob: an exec-bit flip is a change
+                    )
     return out
 
 

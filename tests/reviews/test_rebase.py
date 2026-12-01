@@ -116,6 +116,14 @@ def test_a_push_that_moves_an_identical_edit_is_still_reviewed(stack: Stack) -> 
     assert d.reason == rb.PUSH and d.files == ("b.py",) and d.skip is None
 
 
+def test_a_push_that_only_flips_the_executable_bit_is_reviewed(stack: Stack) -> None:
+    git(stack.repo, "update-index", "--chmod=+x", "b.py")
+    git(stack.repo, "commit", "-q", "-m", "make b executable")
+    head = git(stack.repo, "rev-parse", "HEAD")
+    d = rb.decide_scope(stack.repo, _push(stack), stack.parent, head)
+    assert d.reason == rb.PUSH and d.files == ("b.py",)
+
+
 def test_a_plain_push_with_no_change_of_its_own_reviews_nothing(stack: Stack) -> None:
     git(stack.repo, "commit", "-q", "--allow-empty", "-m", "empty")
     head = git(stack.repo, "rev-parse", "HEAD")
