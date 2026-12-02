@@ -449,3 +449,11 @@ async def test_prepare_review_forwards_pack_prompt_versions(bridge, history) -> 
         assert prepared.job.prompt_versions.get("severity")
     finally:
         prepared.cleanup()
+
+
+@pytest.mark.parametrize("reviewer", ["claude", "codex"])
+@pytest.mark.parametrize(("count", "expected"), [(20, 1200), (80, 1200), (400, 2400)])
+def test_shard_time_budget(tmp_path, reviewer, count, expected):
+    files = [{"path": f"src/m{i}/x.py", "additions": 60, "scope": "review"} for i in range(count)]
+    (tmp_path / rb.PACK_MANIFEST).write_text(json.dumps({"files": files}))
+    assert rb.shard_time_budget(tmp_path, reviewer, 1200) == expected

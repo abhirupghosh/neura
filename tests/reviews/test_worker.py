@@ -300,7 +300,7 @@ async def test_unsharded_review_keeps_the_one_run_caps() -> None:
 @pytest.mark.asyncio
 async def test_shard_count_above_the_ceiling_is_clamped() -> None:
     worker, jobs, poster, reviews, *_ = await _setup(
-        usage=_usage(1000, 160_001, 3), sandbox=_sharded(10)
+        usage=_usage(1000, 320_001, 3), sandbox=_sharded(10)
     )
     assert (await worker.poll_once()).reason == "budget"
 

@@ -150,6 +150,27 @@ def read_pack_prompt_versions(pack_dir: Path) -> dict[str, str]:
     }
 
 
+def shard_time_budget(pack_dir: Path, reviewer: str, time_s: int) -> int:
+    from neura_review.router.shards import ReviewerShardPolicies
+    from neura_review.runner.shards import plan_for
+
+    from neura.reviews.limits import MAX_SHARDS
+
+    extended = min(time_s * 2, 2400)
+    if extended <= time_s:
+        return time_s
+    try:
+        manifest = json.loads((pack_dir / PACK_MANIFEST).read_text("utf-8"))
+    except (OSError, ValueError):
+        return time_s
+    if not isinstance(manifest, dict):
+        return time_s
+    plan = plan_for(manifest, ReviewerShardPolicies().capped(MAX_SHARDS), extended, reviewer)
+    if plan is not None and plan.policy.waves(len(plan.shards)) > 1:
+        return extended
+    return time_s
+
+
 def read_pack_in_scope_files(pack_dir: Path) -> int | None:
     """Files the reviewer must read: the main manifest's ``scope: review`` files.
 
@@ -773,7 +794,7 @@ class RunnerBridge:
                 prompt_versions=prompt_versions,
                 budgets=policy.budgets()
                 if policy is not None
-                else Budgets(time_s=time_s, tokens=tokens),
+                else Budgets(time_s=shard_time_budget(pack_dir, reviewer, time_s), tokens=tokens),
                 tier="medium",
                 mode="full"
                 if policy is not None
