@@ -428,6 +428,9 @@ async def _run_and_publish(
         prepared = replace(
             prepared, job=replace(prepared.job, session_brief=await _rollover_brief(ctx))
         )
+    budgets = getattr(getattr(prepared, "job", None), "budgets", None)
+    if budgets is not None:
+        caps = replace(caps, time_s=budgets.time_s)
     result = await ctx.runner.run_review(
         prepared, labels=sandbox_labels(job["repo"], job["pr_number"], job["id"])
     )

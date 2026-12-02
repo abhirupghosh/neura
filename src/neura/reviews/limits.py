@@ -53,7 +53,7 @@ RECHECK_DEBOUNCE_S = 60
 SESSION_MAX_CONTEXT = 160_000
 LOOP_GUARD_BOT_REPLIES = 3
 # neura-review ``router.shards.ShardPolicy.max_shards``: the most CLI runs one job makes.
-MAX_SHARDS = 4
+MAX_SHARDS = 8
 # LIVE-CONTRACT A4: the most CLI runs (passes plus gate batches) of any ensemble Neura accepts.
 MAX_ENSEMBLE_RUNS = 12
 # Command verbs answered with a fixed text: their reply jobs never start a sandbox.

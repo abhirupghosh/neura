@@ -101,12 +101,12 @@ def test_malformed_shard_info_is_one_run(sandbox) -> None:
 
 
 def test_shard_count_is_clamped_to_max_shards() -> None:
-    assert limits.MAX_SHARDS == 4
-    assert limits.shard_count(_report(9)) == 4
+    assert limits.MAX_SHARDS == 8
+    assert limits.shard_count(_report(9)) == 8
     big = {"shards": {"shards": [{"index": i} for i in range(12)]}}
-    assert limits.shard_count(big) == 4
+    assert limits.shard_count(big) == 8
     caps = limits.caps_for("review", {})
-    assert limits.scaled_for_shards(caps, 50) == limits.scaled_for_shards(caps, 4)
+    assert limits.scaled_for_shards(caps, 50) == limits.scaled_for_shards(caps, 8)
     assert limits.scaled_for_shards(caps, 0) == caps
     assert limits.scaled_for_shards(caps, 4).tokens_out == 160_000
 
