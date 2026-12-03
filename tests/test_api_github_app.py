@@ -45,8 +45,7 @@ def test_create_manifest_includes_valid_hook_and_supported_events() -> None:
                 "name": "Neura Test",
                 "url": "https://neura.abhirupghosh.com",
                 "redirect_url": (
-                    "https://neura-api.up.railway.app"
-                    "/api/github-app/manifest/callback"
+                    "https://neura-api.up.railway.app/api/github-app/manifest/callback"
                 ),
             },
         )
@@ -54,8 +53,7 @@ def test_create_manifest_includes_valid_hook_and_supported_events() -> None:
     assert response.status_code == 200
     manifest = response.json()["manifest"]
     assert (
-        manifest["setup_url"]
-        == "https://neura-api.up.railway.app/api/github-app/install/callback"
+        manifest["setup_url"] == "https://neura-api.up.railway.app/api/github-app/install/callback"
     )
     assert manifest["setup_on_update"] is True
     assert manifest["hook_attributes"] == {
@@ -79,8 +77,7 @@ def test_create_manifest_honors_explicit_hook_url() -> None:
                 "name": "Neura Test",
                 "url": "https://neura.abhirupghosh.com",
                 "redirect_url": (
-                    "https://neura-api.up.railway.app"
-                    "/api/github-app/manifest/callback"
+                    "https://neura-api.up.railway.app/api/github-app/manifest/callback"
                 ),
                 "hook_url": "https://hooks.example.com/webhook/github",
             },
@@ -99,9 +96,7 @@ def test_create_manifest_rejects_inactive_admin() -> None:
         json={
             "name": "Neura Test",
             "url": "https://neura.abhirupghosh.com",
-            "redirect_url": (
-                "https://neura-api.up.railway.app/api/github-app/manifest/callback"
-            ),
+            "redirect_url": ("https://neura-api.up.railway.app/api/github-app/manifest/callback"),
         },
     )
 
