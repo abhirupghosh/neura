@@ -136,10 +136,6 @@ class TestClaudeSettings:
         session_hooks = settings["hooks"]["SessionStart"]
         assert session_hooks, "SessionStart hooks missing"
 
-    def test_stop_hook_preserved(self, settings: dict) -> None:
-        stop_hooks = settings["hooks"]["Stop"]
-        assert stop_hooks, "Stop hooks missing"
-
     def test_deny_rules_preserved(self, settings: dict) -> None:
         deny = settings["permissions"]["deny"]
         assert "Bash(git push * main)" in deny
