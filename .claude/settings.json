@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ \"$(git branch --show-current)\" != \"main\" ] && [ \"$(git branch --show-current)\" != \"develop\" ] || { echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Cannot edit files on main or develop branch. Create a feature branch first: git checkout -b feat/<ticket-id>-<description>\"}}' ; exit 0; }",
+            "command": "[ \"$(git branch --show-current)\" != \"main\" ] && [ \"$(git branch --show-current)\" != \"develop\" ] || { echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Cannot edit files on main or develop branch. Create a feature branch first: git checkout -b <type>/<short-description>\"}}' ; exit 0; }",
             "timeout": 5
           }
         ]
@@ -27,16 +27,6 @@
             "timeout": 10
           }
         ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/post-bash-commit-reminder.sh",
-            "timeout": 5
-          }
-        ]
       }
     ],
     "SessionStart": [
@@ -55,7 +45,6 @@
   "permissions": {
     "allow": [
       "Bash(git *)",
-      "Bash(gh *)",
       "Bash(uv run pytest*)",
       "Bash(uv run ruff*)",
       "Bash(uv sync*)",
@@ -67,7 +56,6 @@
       "Bash(tail *)",
       "Bash(find *)",
       "Bash(mkdir *)",
-      "Bash(sleep *)",
       "Bash(date *)",
       "Bash(echo *)",
       "Read(*)",
@@ -76,10 +64,6 @@
       "MultiEdit(*)",
       "Glob(*)",
       "Grep(*)",
-      "WebFetch(*)",
-      "WebSearch(*)",
-      "Task(*)",
-      "mcp__claude_ai_Sentry__*",
       "Bash(npx gitnexus*)",
       "Bash(gitnexus *)",
       "mcp__gitnexus__*"

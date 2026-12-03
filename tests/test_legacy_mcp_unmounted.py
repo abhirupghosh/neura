@@ -50,15 +50,10 @@ def test_mcp_yaml_targets_mounted_workbench() -> None:
         assert not any(legacy in url for legacy in _UNMOUNTED)
 
 
-def test_repo_mcp_json_points_at_mounted_workbench() -> None:
+def test_repo_mcp_json_has_no_legacy_servers() -> None:
     data = json.loads((_REPO_ROOT / ".mcp.json").read_text())
     servers = data["mcpServers"]
-    assert "neura-agent-workbench" in servers
     assert "neura-pr-evidence" not in servers
     assert "neura-agent-memory" not in servers
-    urls = [
-        str(entry.get("url") or "") for name, entry in servers.items() if name.startswith("neura-")
-    ]
-    assert urls
-    assert all(_MOUNTED in url for url in urls)
+    urls = [str(entry.get("url") or "") for entry in servers.values()]
     assert not any(legacy in url for url in urls for legacy in _UNMOUNTED)

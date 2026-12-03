@@ -27,14 +27,9 @@ if git rev-parse --is-inside-work-tree &> /dev/null 2>&1; then
   fi
 fi
 
-# Extract a GitHub Issue number from the branch name if present (feat/123-… or
-# feat/owner-repo-123-…). Ticket ids are GitHub Issue refs.
-if echo "$BRANCH" | grep -qE '(^|/)[0-9]+(-|$)'; then
-  TICKET_NUM=$(echo "$BRANCH" | grep -oE '(^|/)[0-9]+' | head -1 | tr -d '/')
-  CONTEXT="$CONTEXT\n## Active Ticket\n- **GitHub Issue**: #$TICKET_NUM (this repo unless the branch encodes owner-repo)\n- Comment the issue as you work; the GitHub Issue is the ticket of record.\n"
-fi
+CONTEXT="$CONTEXT\n## Contribution rules\n- Read AGENTS.md: run the local gates before opening a PR, keep one logical change per PR.\n"
 
-# GitNexus graph freshness check and context loading
+# Optional: GitNexus graph freshness check and context loading
 if command -v gitnexus &> /dev/null && [ -d ".gitnexus" ]; then
   GRAPH_AGE=$(find .gitnexus -name "*.db" -mmin +60 2>/dev/null | head -1)
   if [ -n "$GRAPH_AGE" ]; then

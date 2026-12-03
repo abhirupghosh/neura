@@ -2,7 +2,7 @@
 
 A living document where agents log bugs they encounter and fix. Each entry captures the root cause, the fix, the reviewer comment that triggered it (if any), and — critically — the lesson learned so future agents avoid repeating the same mistakes.
 
-This file is a local cache. The source of truth is the GitHub Issue on `abhirupghosh/neura` (bug entries are added as comments on the relevant issue). Read this file at the start of any implementation task. When you fix a bug, run `/log-bug` to log it to both the GitHub Issue and this journal.
+Read the entries related to the code you are about to touch before starting. Adding an entry is optional: when a fix teaches a reusable lesson, append one in the format below in the same PR. The `Issue` field is optional for new entries.
 
 ---
 

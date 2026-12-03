@@ -66,10 +66,17 @@ class TestMCPConfig:
         assert version_arg, "GitNexus version not pinned in MCP config args"
         assert "@latest" not in version_arg[0], "GitNexus should use pinned version, not @latest"
 
-    def test_existing_servers_preserved(self, mcp_config: dict) -> None:
+    def test_only_public_servers_configured(self, mcp_config: dict) -> None:
+        """Outside contributors must be able to start every project MCP server."""
         servers = mcp_config["mcpServers"]
-        assert "neura-agent-workbench" in servers, "agent-workbench MCP server missing"
-        assert "greptile" not in servers, "Greptile MCP server must stay removed"
+        assert set(servers) == {"gitnexus"}, f"Unexpected MCP servers: {sorted(servers)}"
+        for server in servers.values():
+            assert "headers" not in server, "Project MCP servers must not need credentials"
+
+    def test_mcp_version_matches_ci(self, mcp_config: dict) -> None:
+        ci = (PROJECT_ROOT / ".github" / "workflows" / "ci.yml").read_text()
+        pinned = next(a for a in mcp_config["mcpServers"]["gitnexus"]["args"] if "gitnexus@" in a)
+        assert f"npm install -g {pinned}" in ci, "MCP GitNexus pin should match the CI pin"
 
 
 class TestClaudeSettings:
@@ -94,8 +101,24 @@ class TestClaudeSettings:
     def test_existing_permissions_preserved(self, settings: dict) -> None:
         allow = settings["permissions"]["allow"]
         assert "Bash(git *)" in allow, "Git permission missing"
-        greptile = [entry for entry in allow if "greptile" in entry]
-        assert not greptile, "Greptile MCP permissions must stay removed"
+        assert "Bash(uv run pytest*)" in allow, "Test gate permission missing"
+        assert "Bash(uv run ruff*)" in allow, "Lint gate permission missing"
+
+    def test_no_private_service_permissions(self, settings: dict) -> None:
+        allow = settings["permissions"]["allow"]
+        private = [e for e in allow if any(k in e.lower() for k in ("greptile", "sentry", "slack"))]
+        assert not private, f"Permissions for private services must stay removed: {private}"
+
+    def test_every_hook_script_exists(self, settings: dict) -> None:
+        for groups in settings["hooks"].values():
+            for group in groups:
+                for hook in group["hooks"]:
+                    command = hook["command"]
+                    if "/.claude/hooks/" not in command:
+                        continue
+                    name = command.split("/.claude/hooks/")[1].strip('"')
+                    path = PROJECT_ROOT / ".claude" / "hooks" / name
+                    assert path.exists(), f"Hook script {name} referenced but missing"
 
     def test_reindex_hook_in_post_tool_use(self, settings: dict) -> None:
         post_hooks = settings["hooks"]["PostToolUse"]
@@ -263,10 +286,33 @@ class TestSessionStartHook:
     def test_original_pr_check_preserved(self, hook_content: str) -> None:
         assert "gh pr view" in hook_content, "Original PR check missing"
 
-    def test_github_issue_ticket_extracted(self, hook_content: str) -> None:
-        assert "GitHub Issue" in hook_content, "GitHub Issue extraction missing"
-        assert "(^|/)[0-9]+" in hook_content, "Branch numeric ticket pattern missing"
-        assert "SAI|ENG|DEV" not in hook_content, "Linear NEURA-* must not be treated as a ticket id"
+    def test_points_at_agents_md(self, hook_content: str) -> None:
+        assert "AGENTS.md" in hook_content, "Session start should point agents at AGENTS.md"
+
+    def test_no_ticket_ritual(self, hook_content: str) -> None:
+        assert "Active Ticket" not in hook_content, "Issue-tracking ritual must stay removed"
+        assert "SAI|ENG|DEV" not in hook_content, "Linear ticket ids must stay removed"
+
+    def test_runs_cleanly_without_optional_tools(self, tmp_path: Path) -> None:
+        """Without gh or gitnexus on PATH the hook still exits 0 and emits context."""
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        for tool in ("git", "wc", "head", "grep", "tr", "find", "jq", "cat"):
+            found = shutil.which(tool)
+            if found:
+                (bin_dir / tool).symlink_to(found)
+        hook_path = PROJECT_ROOT / ".claude" / "hooks" / "session-start-context.sh"
+        result = subprocess.run(
+            [shutil.which("bash") or "bash", str(hook_path)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            cwd=str(PROJECT_ROOT),
+            env={**os.environ, "PATH": str(bin_dir)},
+        )
+        assert result.returncode == 0, f"Session start hook failed: {result.stderr}"
+        assert '"hookEventName":"SessionStart"' in result.stdout
+        assert "AGENTS.md" in result.stdout
 
 
 class TestPrePRReviewer:
@@ -277,6 +323,16 @@ class TestPrePRReviewer:
         path = PROJECT_ROOT / ".claude" / "agents" / "pre-pr-reviewer.md"
         assert path.exists()
         return path.read_text()
+
+    def test_has_frontmatter(self, reviewer_content: str) -> None:
+        assert reviewer_content.startswith("---\nname: pre-pr-reviewer\n")
+
+    def test_no_private_services(self, reviewer_content: str) -> None:
+        assert "Greptile" not in reviewer_content
+        assert "AGENTS.md" in reviewer_content, "Reviewer should defer to AGENTS.md gates"
+
+    def test_gitnexus_is_optional(self, reviewer_content: str) -> None:
+        assert "optional" in reviewer_content.lower()
 
     def test_impact_analysis_section(self, reviewer_content: str) -> None:
         assert "Impact Analysis" in reviewer_content, (
@@ -301,6 +357,24 @@ class TestPrePRReviewer:
     def test_original_checklist_preserved(self, reviewer_content: str) -> None:
         for section in ("Correctness", "Security", "Testing", "Code Quality", "Architecture"):
             assert section in reviewer_content, f"Original review section '{section}' missing"
+
+
+class TestNoPrivateWorkflow:
+    """Shipped agent config must not depend on services outside contributors cannot use."""
+
+    PRIVATE_MARKERS = ("greptile", "/log-bug", "/update-ticket", "linear-id", "workbench")
+
+    def test_agent_and_command_files_are_public(self) -> None:
+        files = [
+            *(PROJECT_ROOT / ".claude" / "agents").glob("*.md"),
+            *(PROJECT_ROOT / ".claude" / "commands").glob("*.md"),
+            *(PROJECT_ROOT / ".claude" / "hooks").glob("*.sh"),
+        ]
+        assert files, "Expected shipped .claude files"
+        for path in files:
+            content = path.read_text().lower()
+            hits = [m for m in self.PRIVATE_MARKERS if m in content]
+            assert not hits, f"{path.relative_to(PROJECT_ROOT)} references {hits}"
 
 
 class TestGitIgnore:
@@ -400,23 +474,35 @@ class TestGitNexusCLI:
         assert result.returncode == 0, f"gitnexus analyze failed: {result.stderr}"
 
 
-class TestAutoGeneratedContent:
-    """Validate GitNexus auto-generated content in CLAUDE.md and AGENTS.md."""
+class TestAgentDocs:
+    """AGENTS.md holds the rules and the optional GitNexus guide; CLAUDE.md points at it."""
 
-    def test_claude_md_has_gitnexus_section(self) -> None:
-        content = (PROJECT_ROOT / "CLAUDE.md").read_text()
-        assert "gitnexus:start" in content.lower() or "GitNexus" in content, (
-            "CLAUDE.md should contain GitNexus section"
-        )
-
-    def test_claude_md_has_tool_reference(self) -> None:
-        content = (PROJECT_ROOT / "CLAUDE.md").read_text()
-        for tool in ("query", "context", "impact", "detect_changes"):
-            assert tool in content, f"CLAUDE.md should reference GitNexus '{tool}' tool"
-
-    def test_agents_md_has_gitnexus_section(self) -> None:
+    def test_agents_md_has_optional_gitnexus_section(self) -> None:
         content = (PROJECT_ROOT / "AGENTS.md").read_text()
-        assert "GitNexus" in content, "AGENTS.md should contain GitNexus section"
+        assert "## GitNexus (optional)" in content, "AGENTS.md should describe GitNexus"
+        assert "--skip-agents-md" in content, "Analyze must not rewrite AGENTS.md"
+
+    def test_agents_md_has_tool_reference(self) -> None:
+        content = (PROJECT_ROOT / "AGENTS.md").read_text()
+        for tool in ("query", "context", "impact", "detect_changes"):
+            assert f"gitnexus {tool}" in content, f"AGENTS.md should reference 'gitnexus {tool}'"
+
+    def test_agents_md_lists_ci_gates(self) -> None:
+        content = (PROJECT_ROOT / "AGENTS.md").read_text()
+        for gate in (
+            "uv run ruff check src tests",
+            "uv run ruff format --check src tests",
+            "uv run pytest",
+            "uv run neura docs check --format json",
+            "bunx tsc --noEmit -p .",
+            "bun run test:ci",
+        ):
+            assert gate in content, f"AGENTS.md should list the CI gate '{gate}'"
+
+    def test_claude_md_defers_to_agents_md(self) -> None:
+        content = (PROJECT_ROOT / "CLAUDE.md").read_text()
+        assert "[AGENTS.md](AGENTS.md)" in content, "CLAUDE.md should reference AGENTS.md"
+        assert "MUST run impact analysis" not in content, "GitNexus is optional, not mandatory"
 
     def test_claude_md_preserves_original_content(self) -> None:
         content = (PROJECT_ROOT / "CLAUDE.md").read_text()

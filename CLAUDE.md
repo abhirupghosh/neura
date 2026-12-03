@@ -1,6 +1,11 @@
 # Neura: Multi-Source Agent Platform
 
-Guidance for coding agents (Claude Code, Codex, and others) and human contributors.
+Detailed project guide: architecture, subsystems, and code conventions.
+
+> **Rules first.** Contribution rules for AI coding agents (local gates, scope, secrets,
+> generated files, AI disclosure) are in [AGENTS.md](AGENTS.md); human contributors follow
+> [CONTRIBUTING.md](CONTRIBUTING.md). This file does not repeat them. Where the two
+> disagree on process, AGENTS.md wins.
 
 ## Quick Reference
 
@@ -16,6 +21,8 @@ uv run ruff format src tests           # Auto-format
 uv run alembic upgrade head                            # Main app DB
 uv run alembic -c alembic_telemetry.ini upgrade head   # Telemetry (Timescale) DB
 ```
+
+The full set of local gates that mirror CI is in [AGENTS.md](AGENTS.md#local-gates-run-before-opening-a-pr).
 
 ## Optional PR-review engine
 
@@ -56,14 +63,14 @@ daemons/code-telemetry  # Git submodule: laptop transcript daemon (personal Neur
 
 > **DB layer is NOT SQLAlchemy ORM.** `db/models/` are plain `@dataclass` row-mirrors (enum-like fields are `typing.Literal`; DB enforces via `TEXT` + `CHECK`, not native PG enums). `db/repositories/` are raw-SQL subclasses of `BaseRepository` (`%s` placeholders, `_encode`/`_decode` helpers, `RETURNING`). Model `automation.py` / `automation_repo.py` are the canonical pattern. Do not introduce `Mapped`/`mapped_column`.
 
-> **Database topology (ADR-0027, supersedes the OLTP half of ADR-0023).** One OLTP Postgres: the main app DB (`DATABASE_URL`) holds all app tables (`public`), the `agent_workbench` schema (workbench MCP state — `AGENT_WORKBENCH_DATABASE_URL` defaults to `DATABASE_URL`), the `agent_orchestrator` schema, and — after the NEURA-703 phase-2 cutover — the design-system tables in a `design_system` schema resolved via `search_path` (`DESIGN_SYSTEM_DATABASE_URL` survives as a variable but points at the main DB; until phase 2 executes it still points at the legacy standalone `design_system` database). **Alembic owns all migrations** for every schema in the main DB (`alembic.ini`; single tree, head ≥ `065_agent_workbench_home`) — the raw-SQL `migrations/*.sql` tree and the bespoke workbench runner are frozen. The telemetry TimescaleDB (`TELEMETRY_DATABASE_URL`, `alembic_telemetry.ini`) stays a separate instance per ADR-0023; `src/neura/telemetry/` carries the projection logic that feeds its `telemetry_fact_*` tables. Cutover runbook: `docs/runbooks/db-unification-cutover.md`; telemetry runbook: `docs/telemetry-analytics.md`.
+> **Database topology (ADR-0027, supersedes the OLTP half of ADR-0023).** One OLTP Postgres: the main app DB (`DATABASE_URL`) holds all app tables (`public`), the `agent_workbench` schema (workbench MCP state; `AGENT_WORKBENCH_DATABASE_URL` defaults to `DATABASE_URL`), the `agent_orchestrator` schema, and, after the phase-2 cutover, the design-system tables in a `design_system` schema resolved via `search_path` (`DESIGN_SYSTEM_DATABASE_URL` survives as a variable but points at the main DB; until phase 2 executes it still points at the legacy standalone `design_system` database). **Alembic owns all migrations** for every schema in the main DB (`alembic.ini`; single tree, head ≥ `065_agent_workbench_home`); the raw-SQL `migrations/*.sql` tree and the bespoke workbench runner are frozen. The telemetry TimescaleDB (`TELEMETRY_DATABASE_URL`, `alembic_telemetry.ini`) stays a separate instance per ADR-0023; `src/neura/telemetry/` carries the projection logic that feeds its `telemetry_fact_*` tables. Cutover runbook: `docs/runbooks/db-unification-cutover.md`; telemetry runbook: `docs/telemetry-analytics.md`.
 
 ## Background Coding Harness (`src/neura/sandbox/`)
 
 A background coding agent: a trigger (Linear assign/@mention, Slack, cron) dispatches an arq job that runs a coding agent in a **Modal** sandbox, which **claims its GitHub Issue through the existing `agent-orchestrator` MCP** (the sandbox is a *client* — the orchestrator is never modified), opens a PR, and moves the ticket to **In Review** (a human merges & closes). Patterns adopted from [ColeMurray/background-agents](https://github.com/ColeMurray/background-agents) (Open-Inspect); Cloudflare/D1 deliberately **not** brought in — Neura's FastAPI + Postgres + arq/Redis are the control plane.
 
-- **Default runtime: Codex CLI** authed by a **ChatGPT-account OAuth** (`~/.codex/auth.json`, `auth_mode="chatgpt"`, `tokens.{access_token,refresh_token,account_id}`); `codex exec --json` is headless + streams the event log. OpenCode + [Pi](https://github.com/earendil-works/pi) are P2 alternates. **Per-user auth** (P2): each employee registers via `neura codex connect`; sessions run on the actor's own subscription/limit.
-- **Key files:** `sandbox/providers/base.py` (`SandboxProvider` ABC, `SandboxConfig`/`SandboxRunResult`), `sandbox/providers/modal.py` (**imports `modal` lazily** so the module loads without creds — keeps it test-mockable), `sandbox/orchestrator_client.py` (async httpx MCP client; canonical tool names isolated in module constants so the NEURA-619 `/mcp/agent-workbench` rename is a one-line change), `flows/coding_session.py`, `queue/jobs/coding_session.py`, `db/.../code_session*` + migration `050`.
+- **Default runtime: Codex CLI** authed by a **ChatGPT-account OAuth** (`~/.codex/auth.json`, `auth_mode="chatgpt"`, `tokens.{access_token,refresh_token,account_id}`); `codex exec --json` is headless + streams the event log. OpenCode + [Pi](https://github.com/earendil-works/pi) are P2 alternates. **Per-user auth** (P2): each user registers via `neura codex connect`; sessions run on the actor's own subscription/limit.
+- **Key files:** `sandbox/providers/base.py` (`SandboxProvider` ABC, `SandboxConfig`/`SandboxRunResult`), `sandbox/providers/modal.py` (**imports `modal` lazily** so the module loads without creds and stays test-mockable), `sandbox/orchestrator_client.py` (async httpx MCP client; canonical tool names isolated in module constants so an endpoint rename is a one-line change), `flows/coding_session.py`, `queue/jobs/coding_session.py`, `db/.../code_session*` + migration `050`.
 - **Off by default:** the whole path is gated behind `settings.CODING_HARNESS_ENABLED` (False). Cron coding rides the Project 014 Automations primitive, not a new scheduler.
 - **Docs:** spec [`docs/projects/015-background-coding-harness/spec.md`](docs/projects/015-background-coding-harness/spec.md), ADR [`docs/decisions/0022-modal-sandbox-coding-harness.md`](docs/decisions/0022-modal-sandbox-coding-harness.md), P0 spike findings [`docs/projects/015-background-coding-harness/p0-spike-findings.md`](docs/projects/015-background-coding-harness/p0-spike-findings.md). Modal auth: `MODAL_TOKEN_ID`/`MODAL_TOKEN_SECRET`.
 
@@ -79,7 +86,7 @@ A background coding agent: a trigger (Linear assign/@mention, Slack, cron) dispa
 
 - **ruff** — configured in `pyproject.toml` under `[tool.ruff]`
 - Line length: **100**
-- Target: **Python 3.11**
+- Target: **Python 3.12** (`requires-python >= 3.12`)
 - Rule sets: E, F, I, N, W, UP, B, SIM
 - isort knows `neura` as first-party
 
@@ -118,45 +125,7 @@ OpenRouter is gone (no `OPENROUTER_API_KEY`, no provider pins, no `:nitro` ids).
   catalog list price (`"estimated"`).
 - **ZDR, always on:** every request sets `providerOptions.gateway.zeroDataRetention` (no off switch); jev and session digests do too.
 
-# GitNexus — Code Intelligence
+## Optional tooling
 
-This project is indexed by GitNexus as **neura** (33545 symbols, 59002 relationships, 300 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
-
-> If any GitNexus tool warns the index is stale, run `npx gitnexus analyze` in terminal first.
-
-## Always Do
-
-- **MUST run impact analysis before editing any symbol.** Before modifying a function, class, or method, run `gitnexus_impact({target: "symbolName", direction: "upstream"})` and report the blast radius (direct callers, affected processes, risk level) to the user.
-- **MUST run `gitnexus_detect_changes()` before committing** to verify your changes only affect expected symbols and execution flows.
-- **MUST warn the user** if impact analysis returns HIGH or CRITICAL risk before proceeding with edits.
-- When exploring unfamiliar code, use `gitnexus_query({query: "concept"})` to find execution flows instead of grepping. It returns process-grouped results ranked by relevance.
-- When you need full context on a specific symbol — callers, callees, which execution flows it participates in — use `gitnexus_context({name: "symbolName"})`.
-
-## Never Do
-
-- NEVER edit a function, class, or method without first running `gitnexus_impact` on it.
-- NEVER ignore HIGH or CRITICAL risk warnings from impact analysis.
-- NEVER rename symbols with find-and-replace — use `gitnexus_rename` which understands the call graph.
-- NEVER commit changes without running `gitnexus_detect_changes()` to check affected scope.
-
-## Resources
-
-| Resource | Use for |
-|----------|---------|
-| `gitnexus://repo/neura/context` | Codebase overview, check index freshness |
-| `gitnexus://repo/neura/clusters` | All functional areas |
-| `gitnexus://repo/neura/processes` | All execution flows |
-| `gitnexus://repo/neura/process/{name}` | Step-by-step execution trace |
-
-## CLI
-
-| Task | Read this skill file |
-|------|---------------------|
-| Understand architecture / "How does X work?" | `.claude/skills/gitnexus/gitnexus-exploring/SKILL.md` |
-| Blast radius / "What breaks if I change X?" | `.claude/skills/gitnexus/gitnexus-impact-analysis/SKILL.md` |
-| Trace bugs / "Why is X failing?" | `.claude/skills/gitnexus/gitnexus-debugging/SKILL.md` |
-| Rename / extract / split / refactor | `.claude/skills/gitnexus/gitnexus-refactoring/SKILL.md` |
-| Tools, resources, schema reference | `.claude/skills/gitnexus/gitnexus-guide/SKILL.md` |
-| Index, status, clean, wiki CLI commands | `.claude/skills/gitnexus/gitnexus-cli/SKILL.md` |
-
-<!-- gitnexus:end -->
+GitNexus (a local code-intelligence graph with `query`, `context`, `impact` and
+`detect_changes` commands) is optional. Setup and usage: [AGENTS.md](AGENTS.md#gitnexus-optional).
