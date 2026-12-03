@@ -89,7 +89,7 @@ jobs:
     name: Test
     # Measured 30d: ~1 busy core avg (p95 2.5 at peak), ~3 GB memory peak.
     # x64, not arm: gitnexus pulls native tree-sitter / ladybugdb addons.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
       # Blacksmith runners are ephemeral, so default 6379/5432 ports are free
@@ -208,7 +208,7 @@ jobs:
   frontend-a11y:
     name: Frontend Accessibility
     # Measured 30d: 1.9-2.0 busy cores avg, ~1.6 GB memory peak.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -297,7 +297,7 @@ jobs:
   mobile-e2e:
     name: Mobile E2E
     # Stays on 4 vCPU: measured 30d 2.1-2.3 busy cores avg (CPU-bound Chromium).
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     # Mirrors the structure of `frontend-a11y`. Runs on every CI invocation
     # (push / pull_request / schedule) — keeping the job cheap (single
@@ -345,7 +345,7 @@ jobs:
   gitnexus-impact:
     name: GitNexus Impact Analysis
     # Measured 30d: ~1 busy core avg, ~3 GB memory peak; x64 for native addons.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@v4
@@ -382,7 +382,7 @@ jobs:
   docker-build:
     name: Docker Build
     # Measured 30d: ~1.5 busy cores avg, ~1.5 GB memory peak; x64 matches the deploy image.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     # Build before merge when production inputs change, and always on main.
     if: >-
