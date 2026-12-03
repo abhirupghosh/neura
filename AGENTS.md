@@ -1,4 +1,8 @@
-## Cursor Cloud specific instructions
+# Neura: agent instructions
+
+See [CLAUDE.md](CLAUDE.md) for project structure and conventions.
+
+## Local development
 
 ### Services Overview
 
@@ -13,42 +17,10 @@
 
 - **GITHUB_WEBHOOK_SECRET is required** — The `Settings` model has no default for this field. Without it, the app crashes on import. Use `dev-test-secret` for local dev.
 - **Local Postgres defaults** — `docker compose up postgres` exposes `neura` on `localhost:5433` with user `neura` and password `neura-dev`.
-- **Alembic migrations** — Run from workspace root: `DATABASE_URL=postgresql+asyncpg://neura:neura-dev@localhost:5433/neura uv run alembic -c src/neura/db/migrations/alembic.ini upgrade head`. Seeded test users are created by migration `005_seed_users`.
+- **Alembic migrations** — Run from workspace root: `DATABASE_URL=postgresql+asyncpg://neura:neura-dev@localhost:5433/neura uv run alembic -c src/neura/db/migrations/alembic.ini upgrade head`. Migration `005_seed_users` creates an admin from `NEURA_BOOTSTRAP_ADMIN_EMAIL` / `NEURA_BOOTSTRAP_ADMIN_PASSWORD` when both are set.
 - **Test suite** — Uses `GITHUB_WEBHOOK_SECRET=ci-test-secret` per `CLAUDE.md`. Run: `GITHUB_WEBHOOK_SECRET=ci-test-secret uv run pytest tests/ -q`.
 - **Frontend has its own lockfile** — `frontend/bun.lock`. Run `bun install` inside `frontend/` separately from the root `package.json`.
 
-### Agent E2E frontend testing
-
-Use `docs/runbooks/agent-e2e-testing.md` when a PR changes frontend UI, frontend proxy routes, auth/session behavior, project flows, chat, artifacts, or other user-visible workflows.
-
-Default harness: run the local Next.js frontend from the branch under test against production `neura-auth` and production `neura-api`, create an ephemeral `codex-e2e-<timestamp>@abhirupghosh.com` Better Auth user, record Playwright video under `/tmp/neura-e2e/<run-id>/`, convert WebM to MP4, and leave a PR comment with the environment, flow, assertion, and video artifact location.
-
-Important gotchas:
-- Use local HTTPS for production Better Auth because session cookies are secure.
-- Do not print `API_AUTH_TOKEN` or test passwords.
-- Do not commit generated screenshots, traces, WebM files, or MP4 files.
-- Do not connect real Linear/GitHub/Slack integrations unless the PR explicitly changes that integration.
-
-### Standard commands
-
-See `CLAUDE.md` for lint (`uv run ruff check/format`), test (`uv run pytest`), and dependency install (`uv sync --extra dev`) commands.
-
-### Documentation
-
-- Start at `docs/index.md` and the `CLAUDE.md` in the relevant `docs/` subdirectory, then follow links and `related_docs` in the page frontmatter. Search with `rg` rather than loading whole doc trees.
-- After changing docs or their frontmatter, run `uv run neura docs check --format json` (the CI `Docs` job runs the same check).
-
-## Before opening a pull request
-
-Before any PR, including a draft, run the shared
-[`ce-code-review`](https://github.com/abhirupghosh/agent-skills#pr-review-workflow)
-skill against the intended base and final diff. Resolve blocking findings and
-record the reviewed base, HEAD, verdict, and coverage limits in the PR description.
-Run the complete installed skill, including its referenced files. Keep all
-existing repository validation and independent review requirements.
-
-
-<!-- gitnexus:start -->
 # GitNexus — Code Intelligence
 
 This project is indexed by GitNexus as **neura** (33545 symbols, 59002 relationships, 300 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.

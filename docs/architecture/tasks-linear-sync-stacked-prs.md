@@ -121,7 +121,7 @@ The loop is fixed; only the **scope** changes per PR.
    - `cd frontend && PORT=7891 bun run dev` (background)
    - Wait for all four `/health` endpoints to return 200 (`localhost:4000`, `:7892`, plus DB/Redis docker healthchecks).
 6. **E2E via Playwright.** Use Playwright (already installed in `frontend/node_modules`) to:
-   - Sign in at `http://localhost:7891/login` as `abhirup.ghosh@abhirupghosh.com` / `***REMOVED***`.
+   - Sign in at `http://localhost:7891/login` as the bootstrap admin (`NEURA_BOOTSTRAP_ADMIN_EMAIL` / `NEURA_BOOTSTRAP_ADMIN_PASSWORD`).
    - Drive the PR-specific UI flow described in that PR's "E2E" section.
    - Capture screenshots to `/tmp/tasks-e2e-<PR>-<step>.png` and `console.log`/`pageerror` listings to `/tmp/tasks-e2e-<PR>.log`.
    - Attach screenshot path + relevant log lines to the PR body.

@@ -18,23 +18,15 @@ jobs:
   code-telemetry:
     name: Code telemetry daemon
     # Sub-minute (~13 s); pure-Go deps (modernc sqlite), so arm64 is safe.
-    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    runs-on: ubuntu-24.04-arm
     defaults:
       run:
         working-directory: daemons/code-telemetry
     steps:
       - uses: actions/checkout@v4
-      - name: Init private submodule
+      - name: Init code-telemetry submodule
         working-directory: .
-        env:
-          HARNESS_REPO_TOKEN: ${{ secrets.HARNESS_REPO_TOKEN }}
-        run: |
-          # code-telemetry is private. Use the same org PAT as axon-harness.
-          # checkout@v4 stamps GITHUB_TOKEN on http.extraheader; unset it
-          # so the PAT in the URL is what GitHub sees.
-          git config --local --unset-all http.https://github.com/.extraheader || true
-          git config --global url."https://x-access-token:${HARNESS_REPO_TOKEN}@github.com/".insteadOf "https://github.com/"
-          git submodule update --init --recursive daemons/code-telemetry
+        run: git submodule update --init --recursive daemons/code-telemetry
       - uses: actions/setup-go@v5
         with:
           go-version: "1.25.x"
@@ -45,7 +37,7 @@ jobs:
   lint:
     name: Lint
     # Sub-minute (~12 s); every uv.lock package ships an aarch64 wheel.
-    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
         with:
@@ -61,15 +53,7 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies
-        env:
-          HARNESS_REPO_TOKEN: ${{ secrets.HARNESS_REPO_TOKEN }}
-          NEURA_REVIEW_REPO_TOKEN: ${{ secrets.NEURA_REVIEW_REPO_TOKEN }}
-        run: |
-          # Each private dependency uses a token with access to that repository.
-          test -n "$NEURA_REVIEW_REPO_TOKEN" || { echo "::error::Set NEURA_REVIEW_REPO_TOKEN with Contents: read on neura-review"; exit 1; }
-          git config --global url."https://x-access-token:${HARNESS_REPO_TOKEN}@github.com/".insteadOf "https://github.com/"
-          git config --global url."https://x-access-token:${NEURA_REVIEW_REPO_TOKEN}@github.com/abhirupghosh/neura-review.git".insteadOf "https://github.com/abhirupghosh/neura-review.git"
-          uv sync --locked --extra dev
+        run: uv sync --locked --extra dev
 
       - name: Ruff check
         run: uv run ruff check src tests
@@ -80,7 +64,7 @@ jobs:
   docs:
     name: Docs
     # Sub-minute (~13 s); same uv environment as Lint.
-    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
         with:
@@ -96,15 +80,7 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies
-        env:
-          HARNESS_REPO_TOKEN: ${{ secrets.HARNESS_REPO_TOKEN }}
-          NEURA_REVIEW_REPO_TOKEN: ${{ secrets.NEURA_REVIEW_REPO_TOKEN }}
-        run: |
-          # Each private dependency uses a token with access to that repository.
-          test -n "$NEURA_REVIEW_REPO_TOKEN" || { echo "::error::Set NEURA_REVIEW_REPO_TOKEN with Contents: read on neura-review"; exit 1; }
-          git config --global url."https://x-access-token:${HARNESS_REPO_TOKEN}@github.com/".insteadOf "https://github.com/"
-          git config --global url."https://x-access-token:${NEURA_REVIEW_REPO_TOKEN}@github.com/abhirupghosh/neura-review.git".insteadOf "https://github.com/abhirupghosh/neura-review.git"
-          uv sync --locked --extra dev
+        run: uv sync --locked --extra dev
 
       - name: Validate docs frontmatter
         run: uv run neura docs check --format json
@@ -113,7 +89,7 @@ jobs:
     name: Test
     # Measured 30d: ~1 busy core avg (p95 2.5 at peak), ~3 GB memory peak.
     # x64, not arm: gitnexus pulls native tree-sitter / ladybugdb addons.
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
       # Blacksmith runners are ephemeral, so default 6379/5432 ports are free
@@ -153,15 +129,7 @@ jobs:
           node-version: "22.23.4"
 
       - name: Install dependencies
-        env:
-          HARNESS_REPO_TOKEN: ${{ secrets.HARNESS_REPO_TOKEN }}
-          NEURA_REVIEW_REPO_TOKEN: ${{ secrets.NEURA_REVIEW_REPO_TOKEN }}
-        run: |
-          # Each private dependency uses a token with access to that repository.
-          test -n "$NEURA_REVIEW_REPO_TOKEN" || { echo "::error::Set NEURA_REVIEW_REPO_TOKEN with Contents: read on neura-review"; exit 1; }
-          git config --global url."https://x-access-token:${HARNESS_REPO_TOKEN}@github.com/".insteadOf "https://github.com/"
-          git config --global url."https://x-access-token:${NEURA_REVIEW_REPO_TOKEN}@github.com/abhirupghosh/neura-review.git".insteadOf "https://github.com/abhirupghosh/neura-review.git"
-          uv sync --locked --extra dev
+        run: uv sync --locked --extra dev
 
       - name: Install GitNexus
         run: |
@@ -240,7 +208,7 @@ jobs:
   frontend-a11y:
     name: Frontend Accessibility
     # Measured 30d: 1.9-2.0 busy cores avg, ~1.6 GB memory peak.
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -293,7 +261,7 @@ jobs:
   auth-server:
     name: Auth Server Unit Tests
     # Sub-minute (~10 s); pure-JS dependencies on Bun.
-    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     # The auth-server is a standalone Bun service with its own lockfile, so it
     # needs its own job rather than a step on frontend-a11y. Its suite covers
@@ -329,7 +297,7 @@ jobs:
   mobile-e2e:
     name: Mobile E2E
     # Stays on 4 vCPU: measured 30d 2.1-2.3 busy cores avg (CPU-bound Chromium).
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     # Mirrors the structure of `frontend-a11y`. Runs on every CI invocation
     # (push / pull_request / schedule) — keeping the job cheap (single
@@ -377,7 +345,7 @@ jobs:
   gitnexus-impact:
     name: GitNexus Impact Analysis
     # Measured 30d: ~1 busy core avg, ~3 GB memory peak; x64 for native addons.
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     if: github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@v4
@@ -414,10 +382,9 @@ jobs:
   docker-build:
     name: Docker Build
     # Measured 30d: ~1.5 busy cores avg, ~1.5 GB memory peak; x64 matches the deploy image.
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     # Build before merge when production inputs change, and always on main.
-    # Fork PRs cannot receive the private dependency credentials.
     if: >-
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
@@ -442,16 +409,4 @@ jobs:
 
       - name: Build production image
         if: steps.build_inputs.outputs.build == 'true'
-        # NEURA_REVIEW_REPO_TOKEN must also read codebase-knowledge and review-corpus:
-        # the builder bakes the review packer's inputs (scripts/fetch-review-inputs.sh)
-        # with it, and falls back to GH_TOKEN only when it is unset.
-        env:
-          GH_TOKEN: ${{ secrets.HARNESS_REPO_TOKEN }}
-          NEURA_REVIEW_REPO_TOKEN: ${{ secrets.NEURA_REVIEW_REPO_TOKEN }}
-        run: |
-          python scripts/dockerfile-ci.py > "$RUNNER_TEMP/Dockerfile.ci"
-          docker build \
-            --file "$RUNNER_TEMP/Dockerfile.ci" \
-            --secret id=GH_TOKEN,env=GH_TOKEN \
-            --secret id=NEURA_REVIEW_REPO_TOKEN,env=NEURA_REVIEW_REPO_TOKEN \
-            -t neura-api:ci .
+        run: docker build -t neura-api:ci .

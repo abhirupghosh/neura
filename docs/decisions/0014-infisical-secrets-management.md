@@ -14,7 +14,7 @@ last_reviewed_at: '2026-05-23'
 review_due_at: '2026-08-23'
 review_cadence: 90d
 human_summary: All Neura secrets live in Infisical (project neura, workspace
-  ***REMOVED***). The prod environment is the single source
+  <infisical-workspace-id>). The prod environment is the single source
   of truth — dev and staging import-from-prod. Local dev runs commands through `infisical
   run -- <cmd>`; .env files are deprecated for new work. CI authenticates via machine
   identity and uses `infisical run` or `infisical export`.
@@ -93,13 +93,13 @@ Infisical solved each of these in a managed product: per-environment secret stor
 
 ## Decision
 
-Adopt Infisical as Neura's single source of truth for secrets. The repo is linked to Infisical project `neura` (workspace `***REMOVED***`) via `.infisical.json` at repo root with `defaultEnvironment: prod`. The `prod` environment holds canonical values; `dev` and `staging` use Infisical's secret-imports to inherit from `prod` so there is one canonical resolution chain.
+Adopt Infisical as Neura's single source of truth for secrets. The repo is linked to Infisical project `neura` (workspace `<infisical-workspace-id>`) via `.infisical.json` at repo root with `defaultEnvironment: prod`. The `prod` environment holds canonical values; `dev` and `staging` use Infisical's secret-imports to inherit from `prod` so there is one canonical resolution chain.
 
 ### §1 — `.infisical.json` pins the project and default environment
 
 ```json
 {
-  "workspaceId": "***REMOVED***",
+  "workspaceId": "<infisical-workspace-id>",
   "defaultEnvironment": "prod"
 }
 ```
