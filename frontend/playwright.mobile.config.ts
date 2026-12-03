@@ -56,7 +56,7 @@ export default defineConfig({
   reporter: process.env.CI ? [["list"], ["github"]] : "list",
   webServer: shouldSpinDevServer
     ? {
-        command: `BACKEND_URL=http://127.0.0.1:7892 NEXTAUTH_SECRET=dev-secret-for-testing bun run dev --hostname 127.0.0.1 --port ${CI_PORT}`,
+        command: `BACKEND_URL=http://127.0.0.1:7892 bun run dev --hostname 127.0.0.1 --port ${CI_PORT}`,
         url: CI_BASE_URL,
         reuseExistingServer: !process.env.CI,
         timeout: 120_000,

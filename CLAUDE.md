@@ -41,38 +41,29 @@ separately distributed `neura_review` package. Without it, review dispatch stays
 src/neura/              # Main package (src-layout)
   agents/               # Chat agent (chat_agent, gateway_chat) + tool schemas
   llm/                  # Vercel AI Gateway client (gateway.py) + GPT-6 model catalog (models.py)
-  server/               # FastAPI app, webhook adapters (GitHub, Linear, Slack), middleware
+  server/               # FastAPI app, routes, webhook adapters (GitHub, Slack), middleware
   flows/                # Event-driven workflows (Slack mentions, merge cleanup)
   slack/                # Slack client, Block Kit renderer, markdown converter
   mcp/                  # MCP server configs, transport, health checks
   tools/                # Tool registry, executor, budget tracking
   skills/               # Skill discovery, loading, execution
   memory/               # Chat/repo/user memory stores
-  sandbox/              # Background coding harness: Modal provider, runtimes, orchestrator MCP client
   telemetry/            # Analytics derivation: event projection, session shape, parallelism, transitions
   db/                   # asyncpg pool, dataclass row-mirror models, raw-SQL repositories, Alembic migrations
   git/                  # Git repo + worktree management
   github/               # GitHub API client, PR tracker, comment formatting
-  browser/              # Browser testing (provider, executor, crypto)
+  reviews/, reviews_mcp/ # PR-review dispatch and its MCP server (optional engine, see above)
+  workbench/, agent_workbench/ # Agent-workbench MCP (evidence, tickets) and its config/DB layer
   config.py             # Pydantic Settings (reads from .env)
   main.py               # FastAPI app factory, entry point
-tests/                  # Pytest suite (1200+ tests)
-mcp_servers/            # YAML configs for MCP servers (Greptile, Sentry, GitHub, Codex, agent-workbench)
+tests/                  # Pytest suite
+mcp_servers/            # YAML configs for MCP servers (e.g. GitHub, Sentry, Greptile, Codex, agent-workbench)
 daemons/code-telemetry  # Git submodule: laptop transcript daemon (personal Neura API token)
 ```
 
 > **DB layer is NOT SQLAlchemy ORM.** `db/models/` are plain `@dataclass` row-mirrors (enum-like fields are `typing.Literal`; DB enforces via `TEXT` + `CHECK`, not native PG enums). `db/repositories/` are raw-SQL subclasses of `BaseRepository` (`%s` placeholders, `_encode`/`_decode` helpers, `RETURNING`). Model `automation.py` / `automation_repo.py` are the canonical pattern. Do not introduce `Mapped`/`mapped_column`.
 
-> **Database topology (ADR-0027, supersedes the OLTP half of ADR-0023).** One OLTP Postgres: the main app DB (`DATABASE_URL`) holds all app tables (`public`), the `agent_workbench` schema (workbench MCP state; `AGENT_WORKBENCH_DATABASE_URL` defaults to `DATABASE_URL`), the `agent_orchestrator` schema, and, after the phase-2 cutover, the design-system tables in a `design_system` schema resolved via `search_path` (`DESIGN_SYSTEM_DATABASE_URL` survives as a variable but points at the main DB; until phase 2 executes it still points at the legacy standalone `design_system` database). **Alembic owns all migrations** for every schema in the main DB (`alembic.ini`; single tree, head ≥ `065_agent_workbench_home`); the raw-SQL `migrations/*.sql` tree and the bespoke workbench runner are frozen. The telemetry TimescaleDB (`TELEMETRY_DATABASE_URL`, `alembic_telemetry.ini`) stays a separate instance per ADR-0023; `src/neura/telemetry/` carries the projection logic that feeds its `telemetry_fact_*` tables. Cutover runbook: `docs/runbooks/db-unification-cutover.md`; telemetry runbook: `docs/telemetry-analytics.md`.
-
-## Background Coding Harness (`src/neura/sandbox/`)
-
-A background coding agent: a trigger (Linear assign/@mention, Slack, cron) dispatches an arq job that runs a coding agent in a **Modal** sandbox, which **claims its GitHub Issue through the existing `agent-orchestrator` MCP** (the sandbox is a *client* — the orchestrator is never modified), opens a PR, and moves the ticket to **In Review** (a human merges & closes). Patterns adopted from [ColeMurray/background-agents](https://github.com/ColeMurray/background-agents) (Open-Inspect); Cloudflare/D1 deliberately **not** brought in — Neura's FastAPI + Postgres + arq/Redis are the control plane.
-
-- **Default runtime: Codex CLI** authed by a **ChatGPT-account OAuth** (`~/.codex/auth.json`, `auth_mode="chatgpt"`, `tokens.{access_token,refresh_token,account_id}`); `codex exec --json` is headless + streams the event log. OpenCode + [Pi](https://github.com/earendil-works/pi) are P2 alternates. **Per-user auth** (P2): each user registers via `neura codex connect`; sessions run on the actor's own subscription/limit.
-- **Key files:** `sandbox/providers/base.py` (`SandboxProvider` ABC, `SandboxConfig`/`SandboxRunResult`), `sandbox/providers/modal.py` (**imports `modal` lazily** so the module loads without creds and stays test-mockable), `sandbox/orchestrator_client.py` (async httpx MCP client; canonical tool names isolated in module constants so an endpoint rename is a one-line change), `flows/coding_session.py`, `queue/jobs/coding_session.py`, `db/.../code_session*` + migration `050`.
-- **Off by default:** the whole path is gated behind `settings.CODING_HARNESS_ENABLED` (False). Cron coding rides the Project 014 Automations primitive, not a new scheduler.
-- **Docs:** spec [`docs/projects/015-background-coding-harness/spec.md`](docs/projects/015-background-coding-harness/spec.md), ADR [`docs/decisions/0022-modal-sandbox-coding-harness.md`](docs/decisions/0022-modal-sandbox-coding-harness.md), P0 spike findings [`docs/projects/015-background-coding-harness/p0-spike-findings.md`](docs/projects/015-background-coding-harness/p0-spike-findings.md). Modal auth: `MODAL_TOKEN_ID`/`MODAL_TOKEN_SECRET`.
+> **Database topology (ADR-0027, supersedes the OLTP half of ADR-0023).** One OLTP Postgres: the main app DB (`DATABASE_URL`) holds all app tables (`public`), the `agent_workbench` schema (workbench MCP state; `AGENT_WORKBENCH_DATABASE_URL` defaults to `DATABASE_URL`), the `agent_orchestrator` schema, and the design-system tables in a `design_system` schema resolved via `search_path` (`DESIGN_SYSTEM_DATABASE_URL` survives as a variable and points at the main DB). **Alembic owns all migrations** for every schema in the main DB (`alembic.ini`; single tree, head ≥ `065_agent_workbench_home`); the raw-SQL `migrations/*.sql` tree and the bespoke workbench runner are frozen. The telemetry TimescaleDB (`TELEMETRY_DATABASE_URL`, `alembic_telemetry.ini`) stays a separate instance per ADR-0023; `src/neura/telemetry/` carries the projection logic that feeds its `telemetry_fact_*` tables. Cutover runbook: `docs/runbooks/db-unification-cutover.md`; telemetry runbook: `docs/telemetry-analytics.md`.
 
 ## Testing
 
@@ -98,7 +89,7 @@ A background coding agent: a trigger (Linear assign/@mention, Slack, cron) dispa
 - Pydantic Settings for config (`neura/config.py`), reads `.env` automatically
 - `dotenv.load_dotenv()` in `main.py` to populate `os.environ` for MCP config resolution
 - MCP server configs are YAML files in `mcp_servers/` with `${VAR}` env var interpolation
-- Webhook security: HMAC verification for GitHub (`x-hub-signature-256`) and Linear (`linear-signature`)
+- Webhook security: HMAC verification for GitHub (`x-hub-signature-256`)
 - Slack output uses `md_to_slack()` converter (`neura/slack/markdown.py`) for Block Kit mrkdwn
 
 ## LLM provider: Vercel AI Gateway, GPT-6 models

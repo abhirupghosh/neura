@@ -13,7 +13,7 @@ export default defineConfig({
   outputDir,
   webServer: {
     command:
-      "BACKEND_URL=http://127.0.0.1:7892 NEXTAUTH_SECRET=dev-secret-for-testing bun run dev --hostname 127.0.0.1 --port 7891",
+      "BACKEND_URL=http://127.0.0.1:7892 bun run dev --hostname 127.0.0.1 --port 7891",
     url: baseURL,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,

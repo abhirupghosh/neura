@@ -93,7 +93,7 @@ jobs:
     timeout-minutes: 20
     services:
       # Blacksmith runners are ephemeral, so default 6379/5432 ports are free
-      # and we can drop the non-default port shifts we needed on Devbox.
+      # and we can drop non-default port shifts.
       redis:
         image: redis:7
         ports: ["6379:6379"]

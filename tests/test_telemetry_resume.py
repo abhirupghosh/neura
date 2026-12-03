@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import pytest
+
+from neura.telemetry import resume as resume_mod
 from neura.telemetry.resume import infer_session_resume, resolve_tailnet
 
 
-def test_resolve_tailnet_aliases() -> None:
+def test_resolve_tailnet_aliases(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(resume_mod, "HOSTNAME_ALIASES", {"dev-mbp": "dev-laptop"})
     assert resolve_tailnet("devbox") == "devbox"
     assert resolve_tailnet("dev-linux-1") == "dev-linux-1"
     assert resolve_tailnet("Mac.attlocal.net") is None
@@ -19,7 +23,12 @@ def test_resolve_tailnet_aliases() -> None:
     assert resolve_tailnet(None) is None
 
 
-def test_grok_uuid_local_command() -> None:
+def test_grok_uuid_local_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        resume_mod,
+        "TAILNET_ROSTER",
+        ("dev-linux-1", "devbox", "dev-laptop", "team-laptop", "devbox-1"),
+    )
     got = infer_session_resume(
         tool="grok",
         external_session_id="01a00854-96cc-7481-91a3-4ba2e03ae6fa",
@@ -31,7 +40,6 @@ def test_grok_uuid_local_command() -> None:
     names = [s.tailnet for s in got.sources]
     assert "dev-linux-1" in names
     assert "team-laptop" in names
-    assert "dev-work-laptop" in names
     assert "devbox-1" in names
     hil = next(s for s in got.sources if s.tailnet == "dev-linux-1")
     assert hil.is_session_host is True
@@ -42,7 +50,7 @@ def test_grok_uuid_local_command() -> None:
 def test_grok_path_id_not_resumable() -> None:
     got = infer_session_resume(
         tool="grok",
-        external_session_id="%2Fhome%2Fabhirup%2F.t3%2Fworktrees%2Fneura",
+        external_session_id="%2Fhome%2Fdev%2F.t3%2Fworktrees%2Fneura",
         hostname="dev-linux-1",
     )
     assert got.available is False
@@ -50,19 +58,20 @@ def test_grok_path_id_not_resumable() -> None:
     assert "cwd path" in (got.reason or "")
 
 
-def test_claude_subagent_resumes_parent() -> None:
+def test_claude_subagent_resumes_parent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(resume_mod, "TAILNET_ROSTER", ("devbox", "dev-laptop"))
     got = infer_session_resume(
         tool="claude",
         external_session_id="a44039294dd3c16ae",
         parent_external_id="314871f8-e7ea-4ca7-be07-ff38efd38d1e",
-        cwd="/home/abhirup/.t3/worktrees/neura-website/t3code-1f78e9ee/app",
+        cwd="/home/dev/.t3/worktrees/neura-website/t3code-1f78e9ee/app",
         hostname="devbox",
     )
     assert got.available is True
     assert got.resume_id == "314871f8-e7ea-4ca7-be07-ff38efd38d1e"
     assert got.reason and "subagent" in got.reason
     assert got.command == (
-        "cd /home/abhirup/.t3/worktrees/neura-website/t3code-1f78e9ee/app "
+        "cd /home/dev/.t3/worktrees/neura-website/t3code-1f78e9ee/app "
         "&& claude --resume 314871f8-e7ea-4ca7-be07-ff38efd38d1e"
     )
     devbox = next(s for s in got.sources if s.tailnet == "devbox")
@@ -86,13 +95,13 @@ def test_codex_quotes_cwd_spaces() -> None:
     got = infer_session_resume(
         tool="codex",
         external_session_id="019feaf8-124c-71f0-9f1a-b1099429455f",
-        cwd="/Users/abhirupghosh/Documents/Codex/my project",
+        cwd="/Users/dev/Documents/Codex/my project",
         hostname="dev-laptop",
     )
     assert got.available is True
     assert got.tailnet == "dev-laptop"
     assert got.command == (
-        "cd '/Users/abhirupghosh/Documents/Codex/my project' "
+        "cd '/Users/dev/Documents/Codex/my project' "
         "&& codex resume 019feaf8-124c-71f0-9f1a-b1099429455f"
     )
 

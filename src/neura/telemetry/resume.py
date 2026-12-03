@@ -19,34 +19,22 @@ _HEX32_RE = re.compile(r"^[0-9a-f]{32}$", re.IGNORECASE)
 _AGENT_HEX_RE = re.compile(r"^[0-9a-f]{8,31}$", re.IGNORECASE)
 _SAFE_HOST_RE = re.compile(r"^[a-z][a-z0-9-]{1,62}$")
 _GENERIC_HOSTS = frozenset({"mac", "box", "localhost", "local", "host", "laptop", "mbp"})
+_TS_NET_SUFFIX_RE = re.compile(r"\.[a-z0-9-]+\.ts\.net$")
 _STRIP_SUFFIXES = (
-    ".tail000000.ts.net",
     ".attlocal.net",
     ".local",
     ".lan",
     ".home",
 )
 
-# Org tailnet MagicDNS names (tail000000). Used as `ssh <name>` targets.
-# iOS / phones are omitted — they cannot resume a CLI session.
-# When a new machine joins, it still works: unknown hostnames pass through
-# as their own ssh target and are appended to this roster for that session.
-TAILNET_ROSTER: tuple[str, ...] = (
-    "dev-linux-1",
-    "devbox",
-    "dev-laptop",
-    "dev-ubuntu",
-    "team-laptop",
-    "devbox-2",
-    "dev-work-laptop",
-    "devbox-1",
-)
+# Optional static tailnet MagicDNS roster used as `ssh <name>` targets.
+# When empty (the default), any session's resolved hostname still passes
+# through as its own ssh target.
+TAILNET_ROSTER: tuple[str, ...] = ()
 
-# Only unique names. Do not map generic DHCP hostnames (Mac.attlocal.net)
-# onto one person's laptop.
-HOSTNAME_ALIASES: dict[str, str] = {
-    "dev-mbp": "dev-laptop",
-}
+# Optional hostname -> tailnet alias map. Only add unique names; do not map
+# generic DHCP hostnames (e.g. Mac.attlocal.net) onto one person's laptop.
+HOSTNAME_ALIASES: dict[str, str] = {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,15 +78,15 @@ class SessionResume:
 def resolve_tailnet(hostname: str | None) -> str | None:
     """Map a telemetry hostname onto a tailnet MagicDNS ssh target.
 
-    Known aliases remap (``Mac.attlocal.net`` → ``dev-laptop``).
-    Anything else is used as-is so a new laptop on the tailnet does not
-    need a code change.
+    Strips ``.<tailnet>.ts.net`` and common local DNS suffixes, applies any
+    configured ``HOSTNAME_ALIASES``, and passes safe hostnames through as-is.
     """
     if not hostname:
         return None
     key = hostname.strip().lower()
     if not key:
         return None
+    key = _TS_NET_SUFFIX_RE.sub("", key)
     for suffix in _STRIP_SUFFIXES:
         if key.endswith(suffix):
             key = key[: -len(suffix)]

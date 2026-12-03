@@ -46,7 +46,8 @@ Use any placeholder locally (`dev-test-secret`, or `ci-test-secret` for tests).
 | Postgres | 5433 | `docker compose up postgres` (user `neura`, password `neura-dev`, db `neura`) |
 | Redis | 6379 | `redis-server --daemonize yes` |
 | FastAPI backend | 7892 | `GITHUB_WEBHOOK_SECRET=dev-test-secret DATABASE_URL=postgresql+asyncpg://neura:neura-dev@localhost:5433/neura uv run uvicorn neura.main:app --host 127.0.0.1 --port 7892` |
-| Next.js frontend | 7891 | `cd frontend && BACKEND_URL=http://127.0.0.1:7892 NEXTAUTH_SECRET=dev-secret-for-testing bun run dev` |
+| Auth server (Better Auth) | 4000 | `cd auth-server && DATABASE_URL=postgres://neura:neura-dev@localhost:5433/neura BETTER_AUTH_SECRET=dev-auth-secret FRONTEND_URL=http://localhost:7891 bun run dev` |
+| Next.js frontend | 7891 | `cd frontend && BACKEND_URL=http://127.0.0.1:7892 AUTH_SERVER_URL=http://127.0.0.1:4000 bun run dev` |
 
 Apply migrations with
 `DATABASE_URL=postgresql+asyncpg://neura:neura-dev@localhost:5433/neura uv run alembic -c src/neura/db/migrations/alembic.ini upgrade head`.

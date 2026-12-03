@@ -103,7 +103,7 @@ class TestSettings:
         assert not hasattr(settings, "LINEAR_API_KEY")
 
     def test_neura_memory_query_defaults_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Knowledge reads default on and point at the tailnet host."""
+        """Knowledge reads default on; the company agent host is unset by default."""
         monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
         monkeypatch.delenv("NEURA_SLACK_AUTOMATION_CONTROL_ENABLED", raising=False)
         monkeypatch.delenv("NEURA_SLACK_SOURCE_REFRESH_ENABLED", raising=False)
@@ -135,7 +135,7 @@ class TestSettings:
         assert settings.NEURA_MEMORY_MCP_TOOL_NAME == ""
         assert settings.NEURA_MEMORY_MCP_URL == ""
         assert settings.NEURA_MEMORY_MCP_TOKEN_URL == ""
-        assert settings.COMPANY_AGENT_BASE_URL == "https://brain.neura.abhirupghosh.com"
+        assert settings.COMPANY_AGENT_BASE_URL == ""
         assert settings.COMPANY_AGENT_API_KEY == ""
         assert settings.COMPANY_KNOWLEDGE_LOOP_TOKEN_HASH == ""
 

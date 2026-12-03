@@ -70,7 +70,7 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:7892/health || exit 1"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:7892/health', timeout=4)"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -111,7 +111,6 @@ services:
     environment:
       BACKEND_URL: http://backend:7892
       AUTH_SERVER_URL: http://auth-server:4000
-      NEXTAUTH_SECRET: dev-auth-secret
     depends_on:
       backend:
         condition: service_healthy

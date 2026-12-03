@@ -72,7 +72,6 @@ function startDevServer(logPath) {
       env: {
         ...process.env,
         BACKEND_URL: process.env.BACKEND_URL || "http://127.0.0.1:7892",
-        NEXTAUTH_SECRET: process.env.NEXTAUTH_SECRET || "dev-secret-for-testing",
       },
       stdio: ["ignore", "pipe", "pipe"],
     },

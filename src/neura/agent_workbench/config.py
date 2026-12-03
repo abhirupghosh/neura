@@ -24,6 +24,7 @@ Env vars
 
 ``AGENT_WORKBENCH_MCP_ALLOWED_HOSTS``
     Comma-separated DNS-rebinding allowlist for the FastMCP transport.
+    Defaults to loopback only; add your public API host when deployed.
 """
 
 from __future__ import annotations
@@ -70,11 +71,7 @@ class AgentWorkbenchSettings(BaseSettings):
     DATABASE_URL: str = ""
     AGENT_WORKBENCH_MAX_UPLOAD_BYTES: int = 25 * 1024 * 1024
     AGENT_WORKBENCH_MAX_PRESIGN_BYTES: int = 100 * 1024 * 1024
-    AGENT_WORKBENCH_MCP_ALLOWED_HOSTS: str = (
-        "api.neura.abhirupghosh.com,"
-        "neura-api.up.railway.app,"
-        "127.0.0.1:*,localhost:*,[::1]:*"
-    )
+    AGENT_WORKBENCH_MCP_ALLOWED_HOSTS: str = "127.0.0.1:*,localhost:*,[::1]:*"
 
     @property
     def database_url(self) -> str | None:

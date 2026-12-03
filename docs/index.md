@@ -114,14 +114,12 @@ This FAQ surfaces the most frequent cross-quadrant questions agents ask before c
 | How do I roll back a bad deploy? | `runbooks.production-rollback` &rarr; `runbooks.production-deploy` |
 | What agent backends does neura support? | `architecture.agent-backends` &rarr; `decisions.0002-agent-backend-choice` &rarr; `reference.agents.claude-sdk` &rarr; `reference.agents.claude-cli` &rarr; `reference.agents.codex` |
 | How does multi-tenancy work? | `decisions.0005-postgres-with-rls-for-multitenancy` &rarr; `architecture.tenant-context-propagation` &rarr; `runbooks.rls-verification` |
-| How do I rotate secrets? | `runbooks.secret-rotation` &rarr; `decisions.0014-infisical-secrets-management` &rarr; `runbooks.infisical-railway-sync` |
 | How do I run mobile E2E tests? | `runbooks.mobile-e2e-execution` &rarr; `projects.004-mobile-first` &rarr; `runbooks.agent-e2e-testing` |
 | How do I debug a Langfuse trace? | `runbooks.langfuse-debugging` &rarr; `architecture.observability` &rarr; `decisions.0007-langfuse-observability-and-chat-feedback` &rarr; `projects.009-langfuse-integration` |
 | How does the flow runner work? | `architecture.flow-runner` &rarr; `encyclopedia.flows` |
 | How do GitHub webhooks reach an agent? | `architecture.webhook-fanout` &rarr; `encyclopedia.webhooks` &rarr; `reference.webhooks` &rarr; `api.webhook-github` &rarr; `decisions.0016-github-app-auth-model` |
 | How do I find the right ADR? | `decisions.router` |
 | How do I use the docs CLI? | `runbooks.docs-ci-gate` &rarr; `decisions.0012-three-layer-docs-schema-rule` |
-| How does the design-system MCP work? | `reference.mcp.hosted-design-system` &rarr; `projects.003-design-system` &rarr; `projects.010-design-system-nested-sections` &rarr; `decisions.0010-design-system-nested-sections` &rarr; `api.design-system` |
 | How do the agent-workbench MCPs work? | `reference.mcp.hosted-pr-evidence` &rarr; `reference.mcp.hosted-agent-memory` &rarr; `projects.002-agent-workbench` &rarr; `decisions.0001-agent-workbench-mcp` &rarr; `decisions.0008-cloudflare-r2-for-agent-evidence` &rarr; `runbooks.agent-workbench-r2-setup` |
 | How does MCP transport work? | `architecture.mcp-transport` &rarr; `decisions.0003-mcp-transport-streamable-http` &rarr; `decisions.0009-fastmcp-mounted-inside-fastapi` &rarr; `encyclopedia.mcp` |
 | How does authentication work? | `encyclopedia.auth` &rarr; `decisions.0004-better-auth-and-per-user-tokens` &rarr; `api.auth` &rarr; `api.me` |
@@ -130,7 +128,6 @@ This FAQ surfaces the most frequent cross-quadrant questions agents ask before c
 | How do I roll back a database migration? | `runbooks.migration-rollback` |
 | How do I run Greptile review on a PR? | `runbooks.greptile-review-loop` |
 | How do I smoke-test the MCP tools? | `runbooks.smoke-mcp-tools` |
-| How do I seed a preview Postgres? | `runbooks.seed-preview-postgres` &rarr; `runbooks.railway-preview-postgres-seeding` &rarr; `runbooks.railway-preview-envs` |
 | What is the org-brain stack? | `architecture.org-brain` &rarr; `encyclopedia.org-brain` |
 | How do I find a project spec? | `projects.router` |
 | How does Slack integration work? | `decisions.0015-slack-socket-mode-opt-in` &rarr; `encyclopedia.webhooks` &rarr; `architecture.connector-readiness` |

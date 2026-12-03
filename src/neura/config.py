@@ -65,12 +65,12 @@ class Settings(BaseSettings):
     NEURA_MEMORY_MCP_CLIENT_ID: str = ""
     NEURA_MEMORY_MCP_CLIENT_SECRET: str = ""
     NEURA_MEMORY_MCP_SCOPE: str = "read"
-    COMPANY_AGENT_BASE_URL: str = "https://brain.neura.abhirupghosh.com"
+    COMPANY_AGENT_BASE_URL: str = ""
     COMPANY_AGENT_API_KEY: str = ""
     COMPANY_AGENT_TIMEOUT_S: int = 90
     COMPANY_AGENT_MODEL: str = ""
     COMPANY_KNOWLEDGE_LOOP_TOKEN_HASH: str = ""
-    NEURA_SLACK_CONTROL_ALLOWED_EMAIL_DOMAINS: str = "abhirupghosh.com"
+    NEURA_SLACK_CONTROL_ALLOWED_EMAIL_DOMAINS: str = ""
     NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH: str = ""
     NEURA_MANAGED_AUTOMATION_OUTPUTS_ENABLED: bool = False
     NEURA_MANAGED_AUTOMATION_OUTPUTS_PATH: str = ""
@@ -227,7 +227,7 @@ class Settings(BaseSettings):
     # capability; the hiring-signals source is optional and user-toggled.
     SALES_ENRICH_ENABLED: bool = False
     NEURA_RESEARCH_API_KEY: str = ""  # research backend (websets capability)
-    NEURA_RESEARCH_BASE_URL: str = "https://api.research.abhirupghosh.com"
+    NEURA_RESEARCH_BASE_URL: str = ""
     SALES_EXTRACT_MODEL: str = BACKGROUND_MODEL  # gateway model id for field extraction
     SALES_HIRING_SIGNALS_ENABLED: bool = False  # optional hiring-intent signal source
     HIRING_SIGNALS_API_KEY: str = ""
@@ -326,7 +326,7 @@ class Settings(BaseSettings):
     WEBSITE_INQUIRIES_ENABLED: bool = False
     WEBSITE_INQUIRY_INGEST_SECRET: str = ""
     POSTHOG_PERSONAL_API_KEY: str = ""
-    POSTHOG_PROJECT_ID: str = "12345"
+    POSTHOG_PROJECT_ID: str = ""
     POSTHOG_API_HOST: str = "https://us.posthog.com"
 
     # Phase 1 ingest polling
@@ -347,8 +347,8 @@ class Settings(BaseSettings):
     # but do NOT spin up their own Postgres service. With this flag set, the
     # app boots, ``/health`` answers 200, and any route that hits the DB
     # returns ``external/db_not_configured`` (or the per-pool equivalent)
-    # instead of crashing the lifespan with ``socket.gaierror`` on
-    # ``postgres.railway.internal``. Default is False — production and any
+    # instead of crashing the lifespan with ``socket.gaierror`` on an
+    # unreachable database host. Default is False — production and any
     # env with a reachable Postgres must NOT set this.
     NEURA_SKIP_DB_LIFESPAN: bool = False
     # Bounded retry for the API's startup DB-pool connect. Absorbs the Railway
@@ -404,8 +404,8 @@ class Settings(BaseSettings):
     DEVIN_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting Devin API keys
 
     # Repository
-    REPO_OWNER: str = "abhirupghosh"
-    REPO_NAME: str = "platform"
+    REPO_OWNER: str = ""
+    REPO_NAME: str = ""
 
     # Redis
     REDIS_URL: str = "redis://localhost:6379"
@@ -473,7 +473,7 @@ class Settings(BaseSettings):
     WORKTREE_ID: str = ""  # Set by agent runtime, used in PM2 process names
 
     # S3 / MinIO blob storage
-    S3_ENDPOINT_URL: str = ""  # e.g. https://minio-production-xxx.up.railway.app
+    S3_ENDPOINT_URL: str = ""  # e.g. http://localhost:9000 (MinIO)
     S3_ACCESS_KEY: str = ""  # MINIO_ROOT_USER on MinIO
     S3_SECRET_KEY: str = ""  # MINIO_ROOT_PASSWORD on MinIO
     S3_BUCKET: str = "neura-uploads"
@@ -485,12 +485,12 @@ class Settings(BaseSettings):
 
     # Hosted documents (project-scoped markdown / HTML hosting + share links)
     # ``PUBLIC_DOCS_BASE_URL`` is the origin of the separate, origin-isolated
-    # share service (Railway ``neura-share`` → ``share.neura.abhirupghosh.com``) that
+    # share service (the ``neura-share`` deployment, e.g. ``share.example.com``) that
     # serves ``public`` documents. ``APP_PUBLIC_BASE_URL`` is the dashboard
     # origin used to build the auth-gated viewer link for ``project`` docs.
     # Both default empty → share links fall back to relative paths.
-    PUBLIC_DOCS_BASE_URL: str = ""  # e.g. https://share.neura.abhirupghosh.com
-    APP_PUBLIC_BASE_URL: str = ""  # e.g. https://neura.abhirupghosh.com
+    PUBLIC_DOCS_BASE_URL: str = ""  # e.g. https://share.example.com
+    APP_PUBLIC_BASE_URL: str = ""  # e.g. https://neura.example.com
     DOCUMENTS_MAX_BYTES: int = 5 * 1024 * 1024  # 5 MB — docs are text, not media
 
     # Telemetry ingest bounds (Project 031, Phase 1C). A real daemon batch is
@@ -530,11 +530,7 @@ class Settings(BaseSettings):
     AGENT_WORKBENCH_DATABASE_URL: str = ""
     AGENT_WORKBENCH_MAX_UPLOAD_BYTES: int = 25 * 1024 * 1024
     AGENT_WORKBENCH_MAX_PRESIGN_BYTES: int = 100 * 1024 * 1024
-    AGENT_WORKBENCH_MCP_ALLOWED_HOSTS: str = (
-        "api.neura.abhirupghosh.com,"
-        "neura-api.up.railway.app,"
-        "127.0.0.1:*,localhost:*,[::1]:*"
-    )
+    AGENT_WORKBENCH_MCP_ALLOWED_HOSTS: str = "127.0.0.1:*,localhost:*,[::1]:*"
 
 
 @lru_cache
