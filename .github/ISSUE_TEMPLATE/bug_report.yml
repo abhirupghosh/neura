@@ -1,0 +1,64 @@
+name: Bug report
+description: Something in Neura does not work as expected.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Do not include secrets, tokens, or private data.
+        Security vulnerabilities must be reported privately (see SECURITY.md), not here.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear description of the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start the backend with ...
+        2. Open ...
+        3. See error
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Backend API (src/neura)
+        - Frontend (frontend/)
+        - Auth server (auth-server/)
+        - Database / migrations
+        - Integrations (GitHub, Slack, Linear, MCP)
+        - Code-telemetry daemon
+        - Docs
+        - Other / not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Release tag or commit SHA you are running.
+      placeholder: e.g. a131b10c
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, deployment method (Docker Compose, local uv, other), Python / Bun / Node versions, browser if relevant.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Relevant log output, with secrets removed. This is rendered as code.
+      render: shell

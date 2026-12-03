@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/abhirupghosh/neura/security/advisories/new
+    about: Please report security issues privately through GitHub private vulnerability reporting, not as a public issue.
+  - name: Contributing guide
+    url: https://github.com/abhirupghosh/neura/blob/main/CONTRIBUTING.md
+    about: Setup, local checks, and pull request conventions.
