@@ -435,7 +435,9 @@ async def test_shared_outlook_mailbox_email_is_not_treated_as_upn() -> None:
     store = InMemoryPersonIdentityStore()
     resolver = IdentityResolver(store)
     existing = await resolver.resolve_person(
-        _record(IdentitySource.TEAMS, "teams-1", "Support User", upn="person.support@abhirupghosh.com")
+        _record(
+            IdentitySource.TEAMS, "teams-1", "Support User", upn="person.support@abhirupghosh.com"
+        )
     )
 
     result = await resolver.resolve_person(
@@ -460,7 +462,10 @@ async def test_shared_outlook_mailbox_email_is_not_treated_as_upn() -> None:
         key[1] == "email" and key[2] == "support@abhirupghosh.com" for key in store.identifiers
     )
     assert len(store.people) == 2
-    assert _record("teams", "teams-2", "Support", upn="support@abhirupghosh.com").normalized_upn is None
+    assert (
+        _record("teams", "teams-2", "Support", upn="support@abhirupghosh.com").normalized_upn
+        is None
+    )
 
 
 @pytest.mark.asyncio
@@ -543,7 +548,9 @@ async def test_email_change_keeps_source_person_stable_and_audits_context() -> N
 
     assert result.person_id == existing.person_id
     assert result.predicate == IdentityPredicate.SOURCE_IDENTIFIER
-    assert store.identifiers[("platform", "email", "nina.new@abhirupghosh.com")] == existing.person_id
+    assert (
+        store.identifiers[("platform", "email", "nina.new@abhirupghosh.com")] == existing.person_id
+    )
     assert store.audit[-1]["email"] == "nina.new@abhirupghosh.com"
 
 
@@ -584,7 +591,9 @@ async def test_same_name_workspace_reuses_only_non_conflicting_candidate() -> No
     assert result.confidence == 0.7
     assert len(store.people) == 2
     assert store.ambiguous == []
-    assert store.identifiers[("platform", "email", "alex.new@abhirupghosh.com")] == safe_candidate.id
+    assert (
+        store.identifiers[("platform", "email", "alex.new@abhirupghosh.com")] == safe_candidate.id
+    )
 
 
 @pytest.mark.asyncio

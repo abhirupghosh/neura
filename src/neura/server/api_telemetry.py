@@ -4589,7 +4589,7 @@ async def list_repos(
 
     Keys are canonical catalog repositories
     (:mod:`neura.telemetry.repo_catalog`): every spelling telemetry uses for
-    one (``pepper``, ``neura-worktrees``) counts under its catalog name.
+    one (``pepper``, ``platform-worktrees``) counts under its catalog name.
     Sessions with no repository, or one the catalog does not list
     (``workspace``, a scratch directory), are grouped under the ``__none__``
     sentinel ("unattributed") so the landing page can link users to the

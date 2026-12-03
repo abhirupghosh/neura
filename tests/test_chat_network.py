@@ -321,9 +321,7 @@ class TestRelativeRemotesRejected:
         assert parse_github_repo_slug(slug) == (None, None)
 
     def test_relative_remote_does_not_claim_git_remote(self) -> None:
-        git = extract_cwd_git(
-            {"cwd": "/home/dev/code/neura", "git_remotes": ["../neura-frontend"]}
-        )
+        git = extract_cwd_git({"cwd": "/home/dev/code/neura", "git_remotes": ["../neura-frontend"]})
         assert git["repo_owner"] is None
         assert git["repo_source"] != "git_remote"
 

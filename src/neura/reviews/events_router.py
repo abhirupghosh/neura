@@ -48,7 +48,7 @@ from neura.reviews.limits import RECHECK_DEBOUNCE_S, rate_caps, review_cap_hit
 log = structlog.get_logger(__name__)
 
 BOT_LOGIN = "neura[bot]"
-_MENTION = re.compile(r"(?<![\w/])@(?:neura-)?platform(?:-review)?\b", re.IGNORECASE)
+_MENTION = re.compile(r"(?<![\w/])@(?:neura|platform)(?:-review)?\b", re.IGNORECASE)
 _REPLY_MARKER = re.compile(r"<!-- neura-review:reply \{")
 _SUMMARY_MARKER = re.compile(r"<!-- neura-review:summary ")
 _SHA = re.compile(r"^[0-9a-f]{40}$")

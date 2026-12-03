@@ -102,8 +102,8 @@ class TestCatalog:
             ("abhirupghosh", "platform", "abhirupghosh/platform"),
             (None, "pepper", "abhirupghosh/platform"),
             (None, "Pepper", "abhirupghosh/platform"),
-            (None, "neura-worktrees", "abhirupghosh/platform"),
-            (None, "neura-wt-ci-cost-a", "abhirupghosh/platform"),
+            (None, "platform-worktrees", "abhirupghosh/platform"),
+            (None, "platform-wt-ci-cost-a", "abhirupghosh/platform"),
             (None, "di", "abhirupghosh/document-intelligence"),
             (None, "di-worktrees", "abhirupghosh/document-intelligence"),
             (None, "document-intelligence-staging", "abhirupghosh/document-intelligence"),
@@ -251,7 +251,7 @@ class TestCandidates:
 
     def test_non_catalog_evidence_is_dropped_but_aliases_fold(self) -> None:
         ev = evidence(
-            cwd_repos=[ra.RepoRef("", "workspace"), ra.RepoRef("", "neura-worktrees")],
+            cwd_repos=[ra.RepoRef("", "workspace"), ra.RepoRef("", "platform-worktrees")],
             attributed=[(ra.RepoRef("", "worksheets"), "cwd_heuristic")],
             paths=[ra.PathHit("/tmp/i-n/a.py", ra.RepoRef("", "i-n"), "edit", 9)],
             branches=[("main", ra.RepoRef("", "harness-research"))],
@@ -268,9 +268,7 @@ class TestCandidates:
 
     def test_blind_ignores_evidence_but_keeps_mentions_and_history(self) -> None:
         ev = evidence(cwd_repos=[ra.RepoRef("", "neura-frontend")])
-        got = ra.select_candidates(
-            ev, CATALOG, ["platform"], text="change neura", blind=True
-        )
+        got = ra.select_candidates(ev, CATALOG, ["platform"], text="change neura", blind=True)
         assert [c.key for c in got] == ["neura", "platform"]
 
     def test_no_evidence_no_history_no_candidates(self) -> None:
@@ -391,10 +389,7 @@ class TestQuestions:
         ]
         touched = qs.questions["touched::abhirupghosh/neura-frontend"]
         assert touched["type"] == "boolean"
-        assert (
-            "abhirupghosh/neura-frontend (Neura v2 product web app"
-            in (touched["instructions"])
-        )
+        assert "abhirupghosh/neura-frontend (Neura v2 product web app" in (touched["instructions"])
         assert len(qs.questions) == 4
 
     def test_estimate_counts_state_and_questions(self) -> None:
@@ -453,9 +448,7 @@ class TestDecide:
         assert loose.as_record()["secondary_min_p"] == 0.75
 
     def test_below_threshold_or_none_means_no_primary(self) -> None:
-        low = _decide(
-            answers({"abhirupghosh/neura": 0.65, "none": 0.35}, {}), candidates()
-        )
+        low = _decide(answers({"abhirupghosh/neura": 0.65, "none": 0.35}, {}), candidates())
         assert low.primary is None and low.top_label == "abhirupghosh/neura"
         assert low.top_probability == pytest.approx(0.65)
         none = _decide(answers({"none": 0.9, "scratchpad": 0.1}, {"scratchpad": 0.9}), candidates())
@@ -501,4 +494,4 @@ def test_question_fingerprint_is_pinned_to_the_version() -> None:
 
     Re-pin both together: a new version re-infers every family once.
     """
-    assert (ra.QUESTION_SET_VERSION, ra.question_fingerprint()) == (3, "1ba84f145c6cede5")
+    assert (ra.QUESTION_SET_VERSION, ra.question_fingerprint()) == (3, "c129130f73c0bc0a")

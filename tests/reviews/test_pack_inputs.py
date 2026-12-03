@@ -177,6 +177,7 @@ def _fake_python(tmp_path: Path, stderr: str, code: int = 2) -> str:
 async def test_a_required_input_the_packer_refuses_fails_the_prepare(
     tmp_path, local_mirror
 ) -> None:
+    pytest.importorskip("neura_review.runner.job")
     base, head = local_mirror
     error = "error: required pack input not used: kb is absent at /x/widget (not found)"
     bridge = rb.RunnerBridge(
@@ -192,6 +193,7 @@ async def test_a_required_input_the_packer_refuses_fails_the_prepare(
 
 @pytest.mark.asyncio
 async def test_other_packer_errors_surface_their_message(tmp_path, local_mirror) -> None:
+    pytest.importorskip("neura_review.runner.job")
     base, head = local_mirror
     bridge = rb.RunnerBridge(
         token_provider=_token,

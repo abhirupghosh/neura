@@ -156,16 +156,9 @@ def test_mcp_ticket_id_requires_github_form_on_writes() -> None:
         workbench_mcp._mcp_ticket_id("NEURA-1")
     assert exc.value.code == "invalid_input"
     assert "owner/repo#number" in exc.value.message
-    assert (
-        workbench_mcp._mcp_ticket_id("abhirupghosh/neura#42")
-        == "abhirupghosh/neura#42"
-    )
-    assert workbench_mcp._mcp_ticket_id(None, "abhirupghosh/neura#7") == (
-        "abhirupghosh/neura#7"
-    )
-    assert workbench_mcp._mcp_ticket_id("abhirupghosh/neura#042") == (
-        "abhirupghosh/neura#42"
-    )
+    assert workbench_mcp._mcp_ticket_id("abhirupghosh/neura#42") == "abhirupghosh/neura#42"
+    assert workbench_mcp._mcp_ticket_id(None, "abhirupghosh/neura#7") == ("abhirupghosh/neura#7")
+    assert workbench_mcp._mcp_ticket_id("abhirupghosh/neura#042") == ("abhirupghosh/neura#42")
 
 
 def test_get_context_and_search_learnings_do_not_accept_sai() -> None:
@@ -181,8 +174,7 @@ def test_pr_link_ticket_id_skips_unmapped_linear_ids() -> None:
     assert workbench_mcp._github_ticket_from_link("NEURA-9409") is None
     assert workbench_mcp._github_ticket_from_link(None) is None
     assert (
-        workbench_mcp._github_ticket_from_link("abhirupghosh/neura#42")
-        == "abhirupghosh/neura#42"
+        workbench_mcp._github_ticket_from_link("abhirupghosh/neura#42") == "abhirupghosh/neura#42"
     )
 
 

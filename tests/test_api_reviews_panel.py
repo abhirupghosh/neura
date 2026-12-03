@@ -548,7 +548,7 @@ def test_inbox_shape() -> None:
 def test_inbox_passes_filters_to_the_repository() -> None:
     repo = _FakeRepo([], [], [])
     url = (
-        f"{_INBOX}?repo=abhirupghosh/Neura&author=dev&state=closed&min_score=2"
+        f"{_INBOX}?repo=abhirupghosh/Platform&author=dev&state=closed&min_score=2"
         "&max_score=4&severity=p1&severity=P0&severity=P1&limit=10&offset=20"
     )
     assert _client(repo).get(url).status_code == 200

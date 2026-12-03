@@ -18,7 +18,7 @@ import {
 
 describe("parseFilterQuery", () => {
   it("splits tokens from free text", () => {
-    const out = parseFilterQuery("author:dev imap poller severity:p1,P0 repo:abhirupghosh/Neura");
+    const out = parseFilterQuery("author:dev imap poller severity:p1,P0 repo:abhirupghosh/Platform");
     expect(out.tokens).toEqual([
       { field: "author", op: ":", value: "dev" },
       { field: "severity", op: ":", value: "P1,P0" },

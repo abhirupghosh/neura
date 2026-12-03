@@ -27,9 +27,7 @@ from neura.telemetry.repo_derivation import (
     weighted_modal_repo,
 )
 
-FRONTEND = GitContextRoot(
-    "/home/dev/code/neura-frontend", "abhirupghosh", "neura-frontend", "main"
-)
+FRONTEND = GitContextRoot("/home/dev/code/neura-frontend", "abhirupghosh", "neura-frontend", "main")
 NEURA = GitContextRoot("/home/dev/code/neura", "abhirupghosh", "neura", "dev")
 # A worktree nested inside the main checkout: longer, so it must win.
 NEURA_WT = GitContextRoot(

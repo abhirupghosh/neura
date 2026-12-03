@@ -414,8 +414,12 @@ class TestAgentLearningRepo:
 
     async def test_search_without_query_orders_by_recency(self, pg_pool: asyncpg.Pool) -> None:
         repo = AgentLearningRepo(pg_pool)
-        first = await repo.insert(_learning_input(title="first"), created_by="agent@abhirupghosh.com")
-        second = await repo.insert(_learning_input(title="second"), created_by="agent@abhirupghosh.com")
+        first = await repo.insert(
+            _learning_input(title="first"), created_by="agent@abhirupghosh.com"
+        )
+        second = await repo.insert(
+            _learning_input(title="second"), created_by="agent@abhirupghosh.com"
+        )
         items, total, ranked_by = await repo.search(LearningSearchQuery())
         assert ranked_by == "recency"
         assert total == 2

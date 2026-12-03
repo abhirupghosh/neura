@@ -265,8 +265,8 @@ ORDER BY id
 # Repo candidates already derived at ingest, cheapest source first. Only
 # file touches carry a repo; ``memory/*`` namespaces never do.
 # The stored ``extras->>'repo_name'`` was computed by the locator as it was
-# at ingest time, which read ``~/code/neura-worktrees/<branch>/…`` as a
-# repo called ``neura-worktrees`` and ``~/code/worksheets/…`` as
+# at ingest time, which read ``~/code/platform-worktrees/<branch>/…`` as a
+# repo called ``platform-worktrees`` and ``~/code/worksheets/…`` as
 # ``worksheets``. So only the absolute path is trusted, and the repo is
 # recomputed from it with today's locator — the same function ingest uses.
 # Touches with no absolute path were relativised against the session's own

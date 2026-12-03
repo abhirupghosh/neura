@@ -10,7 +10,7 @@ from typing import Any
 
 import dotenv
 import structlog
-from fastapi import Depends, FastAPI
+from fastapi import FastAPI
 
 from neura.agent_orchestrator.pool import close_pool as close_agent_orchestrator_pool
 from neura.agent_workbench.pool import close_pool as close_agent_workbench_pool
@@ -26,17 +26,12 @@ from neura.deployment_plane.api import deployment_plane_router
 from neura.deployment_plane.settings import DeploymentPlaneSettings
 from neura.documents.mcp import register_docs_mcp
 from neura.reviews_mcp import register_reviews_mcp
-from neura.sales_mcp import register_sales_mcp
 from neura.security_headers import SecurityHeadersMiddleware
 from neura.server.api import api_router
 from neura.server.api_agent_mesh import agent_mesh_router
 from neura.server.api_agent_mesh_messages import agent_mesh_messages_router
 from neura.server.api_agent_orchestrator import agent_orchestrator_router
 from neura.server.api_artifacts import artifact_router
-from neura.server.api_auth import (
-    rate_limit_dependency,
-    read_rate_limit_dependency,
-)
 from neura.server.api_automations import automations_tick_router
 from neura.server.api_chats import chat_router
 from neura.server.api_codex_credentials import codex_credentials_router
@@ -49,7 +44,6 @@ from neura.server.api_github import github_project_router, github_router
 from neura.server.api_github_app import github_app_public_router, github_app_router
 from neura.server.api_github_user import github_user_public_router, github_user_router
 from neura.server.api_identities import identities_public_router, identities_router
-from neura.server.api_leads import leads_router
 from neura.server.api_me import register_api_me
 from neura.server.api_notion import notion_router
 from neura.server.api_productivity import productivity_router
@@ -62,7 +56,6 @@ from neura.server.api_review_mcp_feedback import review_mcp_feedback_router
 from neura.server.api_reviews import reviews_router
 from neura.server.api_reviews_launcher import launcher_router as review_launcher_router
 from neura.server.api_reviews_panel import reviews_panel_router
-from neura.server.api_sales import build_sales_router
 from neura.server.api_slack import slack_router
 from neura.server.api_telemetry import telemetry_read_router, telemetry_router
 from neura.server.api_telemetry_export import telemetry_export_router
@@ -276,8 +269,6 @@ def create_app() -> FastAPI:
     # Bearer-auth read surface behind the same feature (project 030) —
     # backs the dashboard's inquiries table via the Next /api/proxy shim.
     application.include_router(website_inquiries_router)
-    # Shared outreach leads. Any active company account; no owner-row filter.
-    application.include_router(leads_router)
     # Generic evidence player (browser-video uploads PR 1). Bearer-auth
     # JSON + media stream so the dashboard never redirects to private R2.
     application.include_router(evidence_router)
@@ -325,20 +316,6 @@ def create_app() -> FastAPI:
     application.include_router(notion_router)
     application.include_router(project_members_router)
     application.include_router(agent_orchestrator_router)
-    # Gate the sales surface behind the API auth token (injected by the Next
-    # proxy) + rate limiting. Both limiter deps transitively require
-    # api_auth_dependency, so auth is enforced on every route. Reads (roster +
-    # run-event polling, which the enrich popup hits once per run per second) use
-    # the relaxed read limiter — the strict one trips on a normal multi-run
-    # enrichment; the (paid, Temporal-triggering) writes keep the strict limiter.
-    # build_sales_router stays dependency-free by default so unit tests mount it
-    # directly without auth.
-    application.include_router(
-        build_sales_router(
-            read_dependencies=[Depends(read_rate_limit_dependency)],
-            write_dependencies=[Depends(rate_limit_dependency)],
-        )
-    )
     register_api_me(application)
     register_todos_api(application)
 
@@ -379,11 +356,6 @@ def create_app() -> FastAPI:
     # s3_storage + project RBAC) at call time, no pool of its own. The
     # agent-native twin of the dashboard Docs tab + the public share service.
     register_docs_mcp(application)
-
-    # Sales leads MCP. Personal tokens only — the shared service token is
-    # rejected. Tools call the /api/leads routes, so they cannot do more
-    # than the dashboard. Mounted at /mcp/neura.
-    register_sales_mcp(application)
 
     # Review MCP for coding agents (neura-review LIVE-CONTRACT A6.3). Personal tokens
     # only; reads reviews and acts on findings inside Neura, never on GitHub. Mounted at

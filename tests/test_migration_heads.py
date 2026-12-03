@@ -25,10 +25,10 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_main_database_has_one_migration_head() -> None:
     scripts = ScriptDirectory(str(ROOT / "src/neura/db/migrations"))
     heads = scripts.get_heads()
-    assert heads == ["100_review_narratives"], heads
-    head = scripts.get_revision("100_review_narratives")
+    assert heads == ["102_agent_mesh_antigravity"], heads
+    head = scripts.get_revision("102_agent_mesh_antigravity")
     assert head is not None
-    assert head.down_revision == "099_review_run_pack_inputs"
+    assert head.down_revision == "101_agent_mesh"
 
 
 def test_sessions_and_deployment_plane_heads_are_merged() -> None:

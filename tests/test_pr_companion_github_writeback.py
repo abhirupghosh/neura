@@ -261,7 +261,9 @@ def test_companion_link_uses_public_url_not_localhost_frontend(
     }
     try:
         url = companion_link(raw_event, number=114)
-        assert url == "https://neura.abhirupghosh.com/reviews/abhirupghosh/document-intelligence/114"
+        assert (
+            url == "https://neura.abhirupghosh.com/reviews/abhirupghosh/document-intelligence/114"
+        )
         assert "localhost" not in url
     finally:
         get_settings.cache_clear()

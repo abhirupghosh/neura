@@ -110,7 +110,7 @@ _NO_REPO_ROOTS_RE = re.compile(
 _BARE_HOMEDIR_RE = re.compile(r"^(?:/Users|/home)/[^/]+/?$")
 
 # ``<anything>/<repo>-worktrees/<branch>[/tail]`` — the sibling-directory
-# worktree convention (``~/neura-worktrees/acme-gmail``). The repo key is
+# worktree convention (``~/platform-worktrees/acme-gmail``). The repo key is
 # the prefix before ``-worktrees``; the next segment is the branch. The repo
 # part must not start with ``.`` so the dot-prefixed shapes below win.
 _NAMED_WORKTREES_RE = re.compile(r"^.*/([^/.][^/]*)-worktrees/([^/]+)(?:/.*)?$")
@@ -576,7 +576,9 @@ def relativize_repo_path(
             return rel or None
         if raw.rstrip("/") == root.rstrip("/"):
             return None
-    if repo_name:
+    if repo_name and raw.startswith("/"):
+        # Absolute paths only: a relative path is already repo-relative, and a
+        # package directory named like the repo (``src/neura/``) is not a clone root.
         marker = f"/{repo_name}/"
         idx = raw.find(marker)
         if idx >= 0:

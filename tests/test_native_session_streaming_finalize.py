@@ -299,7 +299,9 @@ def test_production_wiring_uses_the_provider_streaming_check() -> None:
     from neura.sessions.providers import ProviderSessionCheck
     from neura.sessions.service import build_employee_session_service
 
-    settings = SimpleNamespace(SESSION_STATE_ENCRYPTION_KEY="", IDENTITY_EMAIL_DOMAIN="abhirupghosh.com")
+    settings = SimpleNamespace(
+        SESSION_STATE_ENCRYPTION_KEY="", IDENTITY_EMAIL_DOMAIN="abhirupghosh.com"
+    )
     service = build_employee_session_service(settings, db_pool=None, user_repo=AsyncMock())
     assert service.manifest_checker is ProviderSessionCheck
 

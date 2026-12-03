@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import importlib.util
 import json
 from dataclasses import dataclass, field
 from typing import Any
@@ -15,6 +16,12 @@ from fastapi.testclient import TestClient
 from tests.reviews.test_intake import pr_event
 
 SECRET = "intake-test-secret"
+
+
+_NEEDS_REVIEW_ENGINE = pytest.mark.skipif(
+    importlib.util.find_spec("neura_review") is None,
+    reason="the review allowlist is empty without the optional neura_review engine",
+)
 
 
 @dataclass
@@ -82,6 +89,7 @@ def _post(
     return client.post("/webhook/github", content=body, headers=headers)
 
 
+@_NEEDS_REVIEW_ENGINE
 def test_signed_pull_request_for_an_allowlisted_repo_is_queued() -> None:
     client, store = _client()
     assert _post(client, pr_event("synchronize")).status_code == 200

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 from typing import Any
 
@@ -279,6 +280,9 @@ async def github_webhook(
 
 
 def _review_allowlist(settings: Any) -> frozenset[str]:
+    """Repos with PR review enabled; empty when the optional review engine is absent."""
+    if importlib.util.find_spec("neura_review") is None:
+        return frozenset()
     from neura.reviews.intake import parse_allowlist
 
     return parse_allowlist(f"{settings.REVIEW_SHADOW_REPOS},{settings.REVIEW_LIVE_REPOS}")

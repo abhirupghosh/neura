@@ -826,7 +826,11 @@ def test_the_route_serves_rows_shaped_like_the_real_export_read() -> None:
     first, second = body["items"]
     assert first["kind"] == "digest" and first["family_root_session_id"] == ROOT_A
     d = first["digest"]
-    assert d["owner"] == {"user_id": "user-2", "name": "Ada Lovelace", "email": "ada@abhirupghosh.com"}
+    assert d["owner"] == {
+        "user_id": "user-2",
+        "name": "Ada Lovelace",
+        "email": "ada@abhirupghosh.com",
+    }
     assert d["title"] == "Repair the alembic head" and d["tool"] == "claude"
     assert d["model"] == "moonshotai/kimi-k3" and d["prompt_version"] == "1"
     assert d["generated_at"].startswith("2026-09-20T10:00:00")

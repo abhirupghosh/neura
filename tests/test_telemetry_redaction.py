@@ -457,7 +457,7 @@ class TestHighEntropy:
     @pytest.mark.parametrize(
         "path",
         [
-            "abhirupghosh/neura/pull/374/files",
+            "abhirupghosh/neura-frontend/pull/374/files",
             "src/components/Button2/ButtonGroupV2/index/Story3",
             "k8s/overlays/prod-us-east-1/ConfigMapV2/deployment",
             "docs/decisions/0088-Observability-LGTM-v2-rollout",
@@ -1153,9 +1153,9 @@ class TestMarkdownCredentials:
             ("| **DB_PASSWORD** | `Sup3rS3cret99` | prod |", "Sup3rS3cret99"),
             (
                 "| Email | Password | Role |\n|---|---|---|\n"
-                "| `test@x.ai` | `***REMOVED***` | admin |\n"
-                "| `agent@x.ai` | `***REMOVED***` | agent |",
-                "neura-",
+                "| `test@x.ai` | `example-pass-1` | admin |\n"
+                "| `agent@x.ai` | `example-pass-2` | agent |",
+                "example-pass-",
             ),
             (
                 "| Name | API key |\n| :--- | ---: |\n| prod | 9f2c41d7ab3e58c6aa01 |",

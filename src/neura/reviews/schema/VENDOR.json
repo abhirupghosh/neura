@@ -4,8 +4,8 @@
   "source_commit": "b71885f85d4d493aeb61e06124cf4401977874f8",
   "fingerprint_version": "v1",
   "files": {
-    "finding.schema.json": "0c89d7fb10c101c8e882aedd2b183658f9e1d0215989929440d2611a5eff21d3",
-    "review.schema.json": "3a17ba742f25c27d7e4245093178f25a88bc0849ab53f53c73fa9faa74d0be64",
-    "narrative.schema.json": "f5e2108d13e43180ed1b6f1d1a018198e1e43f44e9ae3b21b4ef5ca257c322e3"
+    "finding.schema.json": "c5eb6ce6c99284465939a3c2a9fde2af40c9269713a51dd1ac02e779302c05c2",
+    "review.schema.json": "74a200042cc80cb4321e98d0f20402bb46b7ca87f864143830db9b7105a6168f",
+    "narrative.schema.json": "0865b3cff241c2398969f18e96e8c440d2f91ce0d466bf160e08936e451273d5"
   }
 }

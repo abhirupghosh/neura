@@ -198,9 +198,7 @@ class TestTicketRepoRepository:
     async def test_add_list_remove_roundtrip(self, pg_pool: asyncpg.Pool) -> None:
         repo = TicketRepoRepository(pg_pool)
         adder = _new_uuid()
-        link_a = await repo.add_repo(
-            "NEURA-200", "abhirupghosh/neura", added_by_user_id=adder
-        )
+        link_a = await repo.add_repo("NEURA-200", "abhirupghosh/neura", added_by_user_id=adder)
         link_b = await repo.add_repo("NEURA-200", "abhirupghosh/frontend")
         assert link_a.repo_full_name == "abhirupghosh/neura"
         assert link_a.added_by_user_id == adder

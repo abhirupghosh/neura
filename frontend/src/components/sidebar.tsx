@@ -12,13 +12,11 @@ import {
   Inbox,
   ListChecks,
   ChevronsUpDown,
-  Users,
   LogOut,
   Menu,
   MessageSquare,
   MessageSquareText,
   Settings,
-  Target,
   type LucideIcon,
 } from "lucide-react";
 import { useSession, signOut } from "@/lib/auth/client";
@@ -71,9 +69,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
   {
     label: "Network",
     items: [
-      { href: "/sales", label: "Sales", icon: Target },
       { href: "/inquiries", label: "Inquiries", icon: Inbox },
-      { href: "/leads", label: "Leads", icon: Users },
     ],
   },
 ];

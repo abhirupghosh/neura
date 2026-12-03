@@ -387,7 +387,9 @@ async def test_finalize_claim_is_idempotent_and_owner_scoped(server):
     assert (claimed.status, claimed.dispatch) == ("finalizing", True)
     again = await repo.request_finalize(owner, upload_id, domain="abhirupghosh.com")
     assert (again.status, again.dispatch) == ("finalizing", False)  # no second job
-    stale = await repo.request_finalize(owner, upload_id, domain="abhirupghosh.com", lease_seconds=0)
+    stale = await repo.request_finalize(
+        owner, upload_id, domain="abhirupghosh.com", lease_seconds=0
+    )
     assert stale.dispatch is True  # a lapsed lease is re-claimable
     assert claimed.claim is not None and stale.claim is not None
     assert stale.claim != claimed.claim and again.claim is None

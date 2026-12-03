@@ -251,9 +251,7 @@ async def _write_audit(
             ) from exc
 
 
-Repo = Annotated[
-    str, Field(description="Repository as owner/name, e.g. abhirupghosh/neura.")
-]
+Repo = Annotated[str, Field(description="Repository as owner/name, e.g. abhirupghosh/neura.")]
 PrNumber = Annotated[int, Field(ge=1, le=2_147_483_647, description="Pull request number.")]
 Fingerprint = Annotated[
     str, Field(description="The finding's 16-hex fingerprint (from get_review or search_findings).")

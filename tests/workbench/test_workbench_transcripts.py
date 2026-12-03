@@ -465,7 +465,10 @@ async def test_search_transcripts_returns_family_hits_with_urls(mcp: Any) -> Non
     assert hit["matches"][0]["url"] == (
         "https://neura.abhirupghosh.com/transcripts/agents/child?seq=12&q=inspect"
     )
-    assert hit["matches"][1]["url"] == "https://neura.abhirupghosh.com/transcripts/root?seq=3&q=inspect"
+    assert (
+        hit["matches"][1]["url"]
+        == "https://neura.abhirupghosh.com/transcripts/root?seq=3&q=inspect"
+    )
     # Addressable, and says which (stemmed) words matched.
     first, second = hit["matches"]
     assert (first["session_id"], first["seq"], first["is_root"]) == ("child", 12, False)
@@ -496,7 +499,10 @@ async def test_search_transcripts_links_carry_the_highlighted_words(mcp: Any) ->
     assert hit["matches"][0]["url"] == (
         "https://neura.abhirupghosh.com/transcripts/agents/child?seq=12&q=alembic"
     )
-    assert hit["matches"][1]["url"] == "https://neura.abhirupghosh.com/transcripts/root?seq=3&q=inspect"
+    assert (
+        hit["matches"][1]["url"]
+        == "https://neura.abhirupghosh.com/transcripts/root?seq=3&q=inspect"
+    )
 
 
 async def test_search_transcripts_reports_a_partial_scan(mcp: Any) -> None:

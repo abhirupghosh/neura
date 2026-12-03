@@ -10,10 +10,7 @@ from neura.telemetry.memory_files import (
 
 
 def test_claude_project_key_encodes_slashes() -> None:
-    assert (
-        claude_project_key("/home/abhirup/data/code/neura")
-        == "-home-abhirup-data-code-neura"
-    )
+    assert claude_project_key("/home/abhirup/data/code/neura") == "-home-abhirup-data-code-neura"
     assert project_key_matches(
         "-home-abhirup-data-code-neura-frontend",
         "-home-abhirup-data-code-neura",
@@ -22,7 +19,7 @@ def test_claude_project_key_encodes_slashes() -> None:
 
 def test_grok_workspace_matches_slug_hash() -> None:
     assert grok_workspace_matches("neura", "neura-abcd1234")
-    assert not grok_workspace_matches("neura", "neura-website-abcd1234")
+    assert not grok_workspace_matches("neura", "platform-website-abcd1234")
 
 
 def test_is_harness_memory_path() -> None:

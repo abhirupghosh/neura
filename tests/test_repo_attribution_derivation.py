@@ -107,7 +107,7 @@ def test_mode_score_metrics() -> None:
         ("widgets", "git_remote", False),  # git-verified: the catalog is stale, not the evidence
         ("widgets", "git_context", False),
         ("neura", "cwd_heuristic", False),
-        ("neura-worktrees", "cwd_heuristic", False),  # an alias is a catalog repository
+        ("platform-worktrees", "cwd_heuristic", False),  # an alias is a catalog repository
         ("pepper", "file_paths", False),
     ],
 )

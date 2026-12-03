@@ -30,6 +30,15 @@ out=${1:?usage: fetch-review-inputs.sh OUT_DIR}
 [ ! -e "$out" ] || { echo "fetch-review-inputs: $out already exists" >&2; exit 1; }
 mkdir -p "$out"
 
+# The inputs live in private repositories and only feed the optional PR-review engine.
+# Without a reviewer credential, leave the directory empty and the review feature off.
+secret_dir=${NEURA_BUILD_SECRET_DIR:-/run/secrets}
+if [ -z "${GH_TOKEN:-}${NEURA_REVIEW_REPO_TOKEN:-}" ] \
+    && [ ! -s "$secret_dir/GH_TOKEN" ] && [ ! -s "$secret_dir/NEURA_REVIEW_REPO_TOKEN" ]; then
+    echo "fetch-review-inputs: no reviewer credential; skipping" >&2
+    exit 0
+fi
+
 # Clone without blobs or a checkout, then fetch exactly the pinned commit.
 pinned_clone() { # repo commit dir
     git clone -q --filter=blob:none --no-checkout --depth 1 "$1" "$3"

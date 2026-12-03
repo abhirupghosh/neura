@@ -1070,9 +1070,7 @@ class TestGrok:
                 "tool_calls": [
                     {
                         "name": "read_file",
-                        "arguments": (
-                            '{"target_file":"/home/abhirup/code/neura/src/foo.py"}'
-                        ),
+                        "arguments": ('{"target_file":"/home/abhirup/code/neura/src/foo.py"}'),
                     }
                 ],
             },

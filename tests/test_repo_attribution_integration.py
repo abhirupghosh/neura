@@ -391,7 +391,7 @@ async def test_a_former_repo_name_is_not_listed_twice(conn: asyncpg.Connection) 
 async def test_fan_out_compares_catalog_names_when_a_spelling_survives(
     conn: asyncpg.Connection,
 ) -> None:
-    """A ``neura-worktrees`` row (not yet normalized) is ``platform`` to the fan-out."""
+    """A ``platform-worktrees`` row (not yet normalized) is ``platform`` to the fan-out."""
     seed = _Seeder(conn)
     await history(seed, conn)
     root, (child,) = await family(seed)
@@ -399,7 +399,7 @@ async def test_fan_out_compares_catalog_names_when_a_spelling_survives(
     await attribute(conn, child, None)
     await conn.execute(
         "INSERT INTO telemetry_session_repos (session_id, repo_owner, repo_name, role, source) "
-        "VALUES ($1::uuid, '', 'neura-worktrees', 'extra', 'path_prefix')",
+        "VALUES ($1::uuid, '', 'platform-worktrees', 'extra', 'path_prefix')",
         child,
     )
     await project_all(conn)
@@ -440,7 +440,7 @@ async def test_fan_out_compares_catalog_names_when_a_spelling_survives(
     )
 
     assert tuple(await session(conn, child)) == ("abhirupghosh", "platform", "jev")
-    assert await fanout(conn, child) == {"neura-worktrees": ("extra", "path_prefix", None)}
+    assert await fanout(conn, child) == {"platform-worktrees": ("extra", "path_prefix", None)}
 
 
 async def test_family_write_is_atomic_and_never_restamps_facts(
@@ -575,7 +575,7 @@ async def test_fact_restamp_errors_keep_transition_specific_policies(
         )
 
         normalized = await seed.session()
-        alias = ("abhirupghosh", "neura-worktrees", "cwd_heuristic")
+        alias = ("abhirupghosh", "platform-worktrees", "cwd_heuristic")
         await conn.execute(
             "UPDATE telemetry_sessions SET repo_owner = $2, repo_name = $3, repo_source = $4 "
             "WHERE id = $1::uuid",
@@ -607,7 +607,7 @@ async def test_fact_restamp_errors_keep_transition_specific_policies(
                 "SELECT repo_name FROM telemetry_fact_events WHERE session_id = $1::uuid",
                 normalized,
             )
-            == "neura-worktrees"
+            == "platform-worktrees"
         )
     finally:
         await conn.execute(f"DROP TRIGGER IF EXISTS {trigger} ON telemetry_fact_events")
@@ -1291,15 +1291,15 @@ async def test_normalize_moves_other_spellings_onto_the_catalog_name(
 ) -> None:
     seed = _Seeder(conn)
     worktree = await seed.session()
-    await attribute(conn, worktree, "neura-worktrees", "cwd_heuristic")
+    await attribute(conn, worktree, "platform-worktrees", "cwd_heuristic")
     await conn.execute(
         "UPDATE telemetry_sessions SET repo_owner = NULL WHERE id = $1::uuid", worktree
     )
-    await _fact(seed, worktree, "neura-worktrees")
+    await _fact(seed, worktree, "platform-worktrees")
     await conn.execute(
         "INSERT INTO telemetry_session_digests (family_root_session_id, user_id, tool, title, "
         "model, prompt_version, redaction_version, repo_owner, repo_name) "
-        "VALUES ($1::uuid, $2, 'claude', 'Work', 'm', 'p', 'r', NULL, 'neura-worktrees')",
+        "VALUES ($1::uuid, $2, 'claude', 'Work', 'm', 'p', 'r', NULL, 'platform-worktrees')",
         worktree,
         USER,
     )
@@ -1330,7 +1330,7 @@ async def test_normalize_moves_other_spellings_onto_the_catalog_name(
 
     assert dry["mode"] == "normalize_dry_run" and dry["sessions"] == 3 and dry["rows_folded"] == 3
     assert dry["renamed"] == {
-        "neura-worktrees -> platform": 1,
+        "platform-worktrees -> platform": 1,
         "ui -> UI": 1,
         "pepper -> platform": 1,
     }
@@ -1340,7 +1340,7 @@ async def test_normalize_moves_other_spellings_onto_the_catalog_name(
         "eligible_for_jev": 1,
         "top": {"workspace": 1},
     }
-    assert tuple(await session(conn, worktree)) == (None, "neura-worktrees", "cwd_heuristic")
+    assert tuple(await session(conn, worktree)) == (None, "platform-worktrees", "cwd_heuristic")
 
     stats = await rad.run_normalize(conn)
 
@@ -1371,7 +1371,7 @@ async def test_normalize_moves_other_spellings_onto_the_catalog_name(
 async def test_normalize_loses_to_a_concurrent_ingest(conn: asyncpg.Connection) -> None:
     seed = _Seeder(conn)
     sid = await seed.session()
-    await attribute(conn, sid, "neura-worktrees", "cwd_heuristic")
+    await attribute(conn, sid, "platform-worktrees", "cwd_heuristic")
     row = await conn.fetchrow(
         "SELECT id::text AS id, repo_owner, repo_name, repo_source FROM telemetry_sessions "
         "WHERE id = $1::uuid",
@@ -1485,7 +1485,7 @@ async def test_evaluate_uses_catalog_labels_and_withholds_the_digest_label(
 async def test_readers_group_by_catalog_repository(conn: asyncpg.Connection) -> None:
     seed = _Seeder(conn)
     worktree = await seed.session()
-    await attribute(conn, worktree, "neura-worktrees", "cwd_heuristic")
+    await attribute(conn, worktree, "platform-worktrees", "cwd_heuristic")
     pepper = await seed.session()
     await attribute(conn, pepper, "pepper", "cwd_heuristic")
     junk = await seed.session()
@@ -1544,7 +1544,7 @@ async def test_sql_twins_agree_with_canonicalize(conn: asyncpg.Connection) -> No
     names = [
         *repo_catalog.BY_SPELLING,
         "Neura-Worktrees",
-        "neura-wt-ci-cost-a",
+        "platform-wt-ci-cost-a",
         "neura-wt-x",
         "UI",
         ".responsive-worktrees",
@@ -1592,7 +1592,7 @@ async def test_normalize_hands_a_jev_secondary_to_the_observed_row(
     assert (await fanout(conn, root))["platform"] == ("secondary", "jev", 0.9)
     await conn.execute(
         "INSERT INTO telemetry_session_repos (session_id, repo_owner, repo_name, role, source) "
-        "VALUES ($1::uuid, '', 'neura-worktrees', 'extra', 'path_prefix')",
+        "VALUES ($1::uuid, '', 'platform-worktrees', 'extra', 'path_prefix')",
         root,
     )
 
@@ -1600,7 +1600,7 @@ async def test_normalize_hands_a_jev_secondary_to_the_observed_row(
 
     assert stats["rows_folded"] == 1
     fan = await fanout(conn, root)
-    assert "neura-worktrees" not in fan
+    assert "platform-worktrees" not in fan
     assert fan["platform"] == ("extra", "path_prefix", None)
     # New text; jev no longer sees the second repository. The observation stays.
     await seed.event(root, "user_message", m(9), c_user("Also bump the jev client"))
@@ -1650,12 +1650,12 @@ async def test_repo_space_raw_event_fallback_matches_every_spelling(
     """Review finding: the raw-events fallback matched only the stored spelling.
 
     ``get_repo_space`` passes the catalog name, so a session stored as
-    ``neura-worktrees`` with no fact rows showed an empty space.
+    ``platform-worktrees`` with no fact rows showed an empty space.
     """
     seed = _Seeder(conn)
     sid = await seed.session()
-    await attribute(conn, sid, "neura-worktrees", "cwd_heuristic")
-    cwd = "/code/neura-worktrees/fix"
+    await attribute(conn, sid, "platform-worktrees", "cwd_heuristic")
+    cwd = "/code/platform-worktrees/fix"
     await seed.event(
         sid,
         "assistant_message",

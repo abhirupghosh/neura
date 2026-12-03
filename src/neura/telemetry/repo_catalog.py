@@ -4,7 +4,7 @@ Telemetry names repositories from many sources — git remotes, git contexts
 the daemon resolved, launch directories, touched paths — and the weaker ones
 mint names that are not repositories at all: generic words (``can``,
 ``help``), plain directories (``worksheets``, ``harness-research``) and
-worktree containers (``neura-worktrees``, ``di-worktrees``). A production
+worktree containers (``platform-worktrees``, ``di-worktrees``). A production
 evaluation (2026-10-05) found 15.5k of 27.8k ``telemetry_session_repos`` rows
 named something no git evidence ever confirmed, and those names, offered to
 jev as candidates and used as evaluation labels, collapsed multi-repository

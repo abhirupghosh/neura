@@ -31,7 +31,7 @@ replace it (the inference row keeps the replaced value).
 
 ``--normalize-only`` makes no model call: it moves deterministic
 attributions under another spelling of a catalog repository onto its catalog
-name (``neura-worktrees`` → ``platform``, ``pepper`` → ``platform``) —
+name (``platform-worktrees`` → ``platform``, ``pepper`` → ``platform``) —
 sessions, their fan-out rows, fact rows and digests — and reports the names
 left outside the catalog. Run it with ``--dry-run`` first for the counts. The
 hourly job normalizes too, while inference is enabled.

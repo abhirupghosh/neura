@@ -157,9 +157,7 @@ class TestClaimLifecycle:
         _assert_error(result, category="client", code="claim:not_found")
 
     async def test_shared_token_blocked_on_claim(self, mcp: Any, shared_scope: Any) -> None:
-        result = await get_tool_fn(mcp, "claim_ticket")(
-            ticket_id="abhirupghosh/neura#9003"
-        )
+        result = await get_tool_fn(mcp, "claim_ticket")(ticket_id="abhirupghosh/neura#9003")
         _assert_error(result, category="client", code="write_requires_user_token")
 
 
@@ -277,9 +275,7 @@ class TestLearnings:
             ticket_id="abhirupghosh/neura#9301",
             title="r1",
         )
-        out = await get_tool_fn(mcp, "search_learnings")(
-            ticket_id="abhirupghosh/neura#9301"
-        )
+        out = await get_tool_fn(mcp, "search_learnings")(ticket_id="abhirupghosh/neura#9301")
         assert "error" not in out
         assert out["ranked_by"] == "recency"
         assert out["total"] == 1
@@ -337,9 +333,7 @@ class TestGetContext:
             repo="abhirupghosh/neura",
             pr_number=42,
         )
-        out = await get_tool_fn(mcp, "get_context")(
-            repo="abhirupghosh/neura", pr_number=42
-        )
+        out = await get_tool_fn(mcp, "get_context")(repo="abhirupghosh/neura", pr_number=42)
         assert "error" not in out
         # Linked ticket is hydrated from the link row.
         assert out["ticket_id"] == "abhirupghosh/neura#9401"
@@ -380,9 +374,7 @@ class TestGetContext:
             ),
             created_by="tester@abhirupghosh.com",
         )
-        out = await get_tool_fn(mcp, "get_context")(
-            repo="abhirupghosh/neura", pr_number=77
-        )
+        out = await get_tool_fn(mcp, "get_context")(repo="abhirupghosh/neura", pr_number=77)
         assert "error" not in out
         assert out["ticket_id"] is None
         assert out["pr_number"] == 77

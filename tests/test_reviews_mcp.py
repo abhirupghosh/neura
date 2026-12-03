@@ -353,7 +353,9 @@ def tools() -> dict[str, Any]:
 
 
 def _scope(world: SimpleNamespace, scopes: frozenset[str] = FULL_SCOPES) -> dict[str, Any]:
-    caller = ReviewsCaller(user_id=USER, email="alice@abhirupghosh.com", token_id="tok-1", scopes=scopes)
+    caller = ReviewsCaller(
+        user_id=USER, email="alice@abhirupghosh.com", token_id="tok-1", scopes=scopes
+    )
     ctx = SimpleNamespace(reviews_mcp_service=world.service, db_pool=None)
     return {
         "type": "http",
@@ -756,6 +758,7 @@ async def test_search_findings(tools, world) -> None:
 
 
 async def test_fixed_never_sets_fixed_it_claims_and_queues_a_recheck(tools, world) -> None:
+    pytest.importorskip("neura_review.feedback.events")
     out = await _call(
         tools,
         world,
@@ -795,6 +798,7 @@ async def test_fixed_never_sets_fixed_it_claims_and_queues_a_recheck(tools, worl
 
 
 async def test_fixed_on_a_closed_pr_or_a_cleared_finding(tools, world) -> None:
+    pytest.importorskip("neura_review.feedback.events")
     world.review.meta = {**world.review.meta, "state": "closed"}
     out = await _call(
         tools,
@@ -824,6 +828,7 @@ async def test_fixed_on_a_closed_pr_or_a_cleared_finding(tools, world) -> None:
 
 
 async def test_recheck_rate_limit(tools, world) -> None:
+    pytest.importorskip("neura_review.feedback.events")
     for i in range(6):
         world.jobs.jobs.clear()
         out = await _call(
@@ -857,6 +862,7 @@ async def test_recheck_rate_limit(tools, world) -> None:
 
 
 async def test_wontfix_on_a_blocker_is_a_dispute(tools, world) -> None:
+    pytest.importorskip("neura_review.feedback.events")
     out = await _call(
         tools,
         world,
@@ -883,6 +889,7 @@ async def test_wontfix_on_a_blocker_is_a_dispute(tools, world) -> None:
 
 
 async def test_wontfix_on_an_advisory_finding_dismisses_it(tools, world) -> None:
+    pytest.importorskip("neura_review.feedback.events")
     world.store.login = None  # no linked GitHub login: still allowed for a non-blocker
     out = await _call(
         tools,
@@ -916,6 +923,7 @@ async def test_blocking_action_needs_a_linked_github_login(tools, world) -> None
 
 
 async def test_wontfix_refused_by_the_machine_changes_nothing(tools, world) -> None:
+    pytest.importorskip("neura_review.feedback.events")
     world.review.findings[1]["status"] = "superseded"
     out = await _call(
         tools,
@@ -1003,6 +1011,7 @@ async def test_rereview_stamps_the_chosen_heads_github_time(tools, world) -> Non
 
 
 async def test_head_tie_goes_to_the_observation(tools, world) -> None:
+    pytest.importorskip("neura_review.feedback.events")
     cached = "c" * 40
     world.review.meta = {**world.review.meta, "head_sha": cached, "updated_at_remote": NOW}
     world.jobs.seen_head = (HEAD, NOW)
@@ -1029,6 +1038,7 @@ async def test_rereview_reports_the_pending_runs_mode(tools, world) -> None:
 
 
 async def test_head_falls_back_to_any_row_without_an_observation(tools, world) -> None:
+    pytest.importorskip("neura_review.feedback.events")
     world.review.meta = {**world.review.meta, "head_sha": None}
     world.jobs.seen_head = None
     other = "e" * 40
@@ -1112,6 +1122,7 @@ async def test_reason_is_checked_by_the_service_too(world) -> None:
 async def test_rate_finding_maps_onto_the_reaction_signal(
     tools, world, rating, reaction, signal, polarity, weight
 ) -> None:
+    pytest.importorskip("neura_review.feedback.events")
     out = await _call(
         tools,
         world,
@@ -1176,6 +1187,7 @@ async def test_submit_feedback(tools, world) -> None:
 
 async def test_no_tool_calls_github(tools, world, monkeypatch: pytest.MonkeyPatch) -> None:
     """A6.5: a GitHub client that fails on any request, and no HTTP at all."""
+    pytest.importorskip("neura_review.feedback.events")
     import neura.github.client as gh
 
     class Exploding:
@@ -1290,6 +1302,7 @@ def test_search_query_binds_every_filter() -> None:
 
 async def test_wontfix_decides_on_the_locked_row(tools, world) -> None:
     """A run that made the finding blocking after it was read: the agent cannot dismiss it."""
+    pytest.importorskip("neura_review.feedback.events")
     world.status.locked_override = {"blocking": True}
     out = await _call(
         tools,
@@ -1307,6 +1320,7 @@ async def test_wontfix_decides_on_the_locked_row(tools, world) -> None:
 
 
 async def test_wontfix_on_an_already_disputed_blocker_changes_nothing(tools, world) -> None:
+    pytest.importorskip("neura_review.feedback.events")
     world.review.findings[0]["status"] = "disputed"
     out = await _call(
         tools,
@@ -1324,6 +1338,7 @@ async def test_wontfix_on_an_already_disputed_blocker_changes_nothing(tools, wor
 
 
 async def test_dispute_on_a_blocker_records_a_dispute(tools, world) -> None:
+    pytest.importorskip("neura_review.feedback.events")
     out = await _call(
         tools,
         world,
@@ -1350,6 +1365,7 @@ async def test_dispute_on_a_blocker_records_a_dispute(tools, world) -> None:
 
 
 async def test_dispute_on_an_advisory_finding_never_dismisses(tools, world) -> None:
+    pytest.importorskip("neura_review.feedback.events")
     world.store.login = None  # non-blocking: no linked login needed, as for wontfix
     out = await _call(
         tools,
@@ -1383,6 +1399,7 @@ async def test_dispute_on_a_blocker_needs_a_linked_github_login(tools, world) ->
 
 
 async def test_dispute_of_a_cleared_finding_is_refused(tools, world) -> None:
+    pytest.importorskip("neura_review.feedback.events")
     world.review.findings[1]["status"] = "dismissed"
     out = await _call(
         tools,
@@ -1406,6 +1423,7 @@ async def test_agent_cannot_turn_an_uncounted_blocker_back_into_a_dispute(
 ) -> None:
     """Resolved, defended and stale findings do not count against the PR; an agent may not
     move them to disputed (which would block the PR again)."""
+    pytest.importorskip("neura_review.feedback.events")
     world.review.findings[0]["status"] = current
     out = await _call(
         tools,
@@ -1423,6 +1441,7 @@ async def test_agent_cannot_turn_an_uncounted_blocker_back_into_a_dispute(
 
 
 async def test_dispute_of_a_disputed_finding_changes_nothing(tools, world) -> None:
+    pytest.importorskip("neura_review.feedback.events")
     world.review.findings[0]["status"] = "disputed"
     out = await _call(
         tools,
@@ -1455,6 +1474,7 @@ async def test_dispute_needs_a_reason(tools, world) -> None:
 
 
 async def test_recheck_head_unknown(tools, world, monkeypatch) -> None:
+    pytest.importorskip("neura_review.feedback.events")
     world.review.meta = {**world.review.meta, "head_sha": None}
 
     async def no_head(*a: Any, **k: Any) -> None:
@@ -1494,6 +1514,8 @@ async def test_rereview_base_unknown_and_stale_head(tools, world) -> None:
 
 
 async def test_dedupe_race(tools, world, monkeypatch) -> None:
+    pytest.importorskip("neura_review.feedback.events")
+
     async def no_job(job: Any, *, tenant_id: str) -> Any:
         return SimpleNamespace(job=None, created=False)
 
@@ -1526,6 +1548,7 @@ async def test_rereview_cap_counts_only_created_jobs(tools, world) -> None:
 
 
 async def test_audit_failure_after_an_applied_action(tools, world) -> None:
+    pytest.importorskip("neura_review.feedback.events")
     world.store.fail_audit = True
     out = await _call(
         tools,
@@ -1555,6 +1578,7 @@ async def test_audit_failure_after_an_applied_action(tools, world) -> None:
 
 
 async def test_unexpected_failure_is_audited(tools, world) -> None:
+    pytest.importorskip("neura_review.feedback.events")
     world.store.fail_event = True
     out = await _call(
         tools,
@@ -1582,6 +1606,7 @@ _FIX_ARGS = {
 
 async def test_recheck_follows_a_head_intake_saw_after_the_cache(tools, world) -> None:
     # A push to B: intake recorded B, the github_prs cache still says A (updated before).
+    pytest.importorskip("neura_review.feedback.events")
     older = "c" * 40
     world.review.meta = {
         **world.review.meta,
@@ -1600,6 +1625,7 @@ async def test_recheck_follows_a_head_intake_saw_after_the_cache(tools, world) -
 
 async def test_recheck_keeps_a_cached_head_newer_than_intake(tools, world) -> None:
     # A force-push back to A after B: the cache (A, updated later) is the fresher record.
+    pytest.importorskip("neura_review.feedback.events")
     newer = "c" * 40
     world.review.meta = {**world.review.meta, "head_sha": newer, "updated_at_remote": NOW}
     world.jobs.seen_head = (HEAD, NOW - timedelta(minutes=5))
@@ -1609,6 +1635,7 @@ async def test_recheck_keeps_a_cached_head_newer_than_intake(tools, world) -> No
 
 
 async def test_fix_claim_outside_the_recheck_window_queues_nothing(tools, world) -> None:
+    pytest.importorskip("neura_review.feedback.events")
     from neura.reviews.recheck import MAX_FINDINGS
 
     ahead = [_finding_row(f"f-x{i}", f"{i:016x}") for i in range(MAX_FINDINGS)]
@@ -1632,6 +1659,7 @@ async def test_fix_claim_outside_the_recheck_window_queues_nothing(tools, world)
 
 
 async def test_overlapping_identical_ratings_record_one(tools, world) -> None:
+    pytest.importorskip("neura_review.feedback.events")
     import asyncio
 
     args = {"repo": REPO, "pr_number": 7, "fingerprint": FP_BLOCK, "reason": "Checked the code"}
@@ -1653,6 +1681,7 @@ async def test_audit_drops_a_repo_the_table_would_reject(tools, world) -> None:
 
 
 async def test_rate_finding_keeps_one_standing_rating(tools, world) -> None:
+    pytest.importorskip("neura_review.feedback.events")
     args = {"repo": REPO, "pr_number": 7, "fingerprint": FP_BLOCK, "reason": "Checked the code"}
     first = await _call(tools, world, "rate_finding", rating="useful", **args)
     again = await _call(tools, world, "rate_finding", rating="useful", **args)
@@ -1683,6 +1712,7 @@ async def test_submit_feedback_rejects_bad_input(world, kwargs) -> None:
 
 
 async def test_rate_finding_rejects_an_unknown_rating(world) -> None:
+    pytest.importorskip("neura_review.feedback.events")
     from neura.server.mcp_auth import MCPToolError
 
     with pytest.raises(MCPToolError):

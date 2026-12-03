@@ -125,10 +125,8 @@ def test_who_prints_one_line_per_session(token: None, capsys: pytest.CaptureFixt
     assert "user" not in route.calls.last.request.url.params
     assert route.calls.last.request.headers["authorization"] == "Bearer test-token"
     assert out.splitlines() == [
-        "Ada Lovelace  abhirup-devbox  claude  idle  next_turn  "
-        f"abhirupghosh/neura#418  {_SID}",
-        "Ada Lovelace  abhirup-devbox  codex  busy  wake  "
-        f"abhirupghosh/neura#-  {_SID_OTHER}",
+        f"Ada Lovelace  abhirup-devbox  claude  idle  next_turn  abhirupghosh/neura#418  {_SID}",
+        f"Ada Lovelace  abhirup-devbox  codex  busy  wake  abhirupghosh/neura#-  {_SID_OTHER}",
     ]
 
 
@@ -166,7 +164,7 @@ def test_who_user_filters_on_owner_email(token: None, capsys: pytest.CaptureFixt
         route = router.get("/api/agent-mesh/sessions").mock(
             return_value=httpx.Response(200, json=body)
         )
-        code, out, err = _invoke(["mesh", "who", "--user", "Grace@Neura.ai"], capsys)
+        code, out, err = _invoke(["mesh", "who", "--user", "Grace@AbhirupGhosh.com"], capsys)
     assert code == 0 and err == ""
     assert "user_id" not in route.calls.last.request.url.params
     assert out.splitlines() == [

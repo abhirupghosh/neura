@@ -63,7 +63,11 @@ def test_timeout_kills_the_whole_process_group(tmp_path: Path) -> None:
         except ProcessLookupError:
             return
         # A killed process that is not our child lingers as a zombie until init reaps it.
-        state = Path(f"/proc/{grandchild}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        try:
+            stat = Path(f"/proc/{grandchild}/stat").read_text()
+        except (FileNotFoundError, ProcessLookupError):
+            return  # reaped between the kill probe and the read
+        state = stat.rsplit(")", 1)[1].split()[0]
         if state == "Z":
             return
         time.sleep(0.05)

@@ -1559,9 +1559,9 @@ class TestFamilySearchAgainstPostgres:
         """Every spelling of a catalog repository is that repository; a non-repo is none."""
         seed = _Seed(db)
         canon = await seed.session(repo="platform")
-        worktree = await seed.session(repo="neura-worktrees")
+        worktree = await seed.session(repo="platform-worktrees")
         junk = await seed.session(repo="workspace")
-        for sid, repo_name in ((canon, "platform"), (worktree, "neura-worktrees")):
+        for sid, repo_name in ((canon, "platform"), (worktree, "platform-worktrees")):
             await seed.unit(sid, 1, "queue fixture rebuild", family=sid, repo=repo_name)
         await seed.unit(junk, 1, "queue fixture rebuild", family=junk, repo="workspace")
         repo = TelemetrySessionTextRepository(db)

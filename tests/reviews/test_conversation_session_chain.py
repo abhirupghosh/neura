@@ -161,9 +161,7 @@ async def test_review_session_is_resumed_by_the_first_reply(
 
     monkeypatch.setattr(rb, "fetch_mirror", local_fetch)
     # The skill tree ships with a neura-review checkout (start.sh installs it editable).
-    monkeypatch.setenv(
-        "NEURA_REVIEW_SKILL_DIR", str(_SR_TESTS.parent / "skill" / "neura-review")
-    )
+    monkeypatch.setenv("NEURA_REVIEW_SKILL_DIR", str(_SR_TESTS.parent / "skill" / "neura-review"))
     runner, bin_dir = fixed_root_runner
     launcher = Launcher(
         transport=SimpleNamespace(heartbeat=lambda rid: False),

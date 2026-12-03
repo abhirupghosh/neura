@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -10,6 +11,11 @@ import pytest
 import tests.test_review_intake_webhook as base
 from tests.reviews.fakes import FakeJobsRepo
 from tests.reviews.test_intake import pr_event
+
+_NEEDS_REVIEW_ENGINE = pytest.mark.skipif(
+    importlib.util.find_spec("neura_review") is None,
+    reason="the review allowlist is empty without the optional neura_review engine",
+)
 
 
 @dataclass
@@ -54,6 +60,7 @@ def _client() -> tuple[Any, base.FakeReviewRepo, FakeJobsRepo]:
     return TestClient(app), store, ctx.review_jobs_repo
 
 
+@_NEEDS_REVIEW_ENGINE
 def test_opened_queues_an_immediate_review_job_with_resolved_installation() -> None:
     client, store, jobs = _client()
     payload = pr_event("opened")
@@ -72,6 +79,7 @@ def test_unsigned_delivery_creates_nothing() -> None:
     assert store.enqueued == [] and jobs.jobs == [] and jobs.inbox == []
 
 
+@_NEEDS_REVIEW_ENGINE
 def test_draft_is_recorded_as_a_cancelled_run() -> None:
     client, store, jobs = _client()
     jobs.runs["run-1"] = {"status": "queued"}
@@ -81,6 +89,7 @@ def test_draft_is_recorded_as_a_cancelled_run() -> None:
     assert jobs.runs["run-1"]["status_reason"] == "draft"
 
 
+@_NEEDS_REVIEW_ENGINE
 def test_issue_comment_reaches_the_inbox() -> None:
     client, _, jobs = _client()
     jobs.runs["r"] = {"head_sha": "a" * 40}

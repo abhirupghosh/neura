@@ -1,15 +1,16 @@
-"""Seed initial users (admin, test, agent).
+"""Seed the bootstrap admin user.
 
 Revision ID: 005
 Revises: 004
 Create Date: 2026-03-04
 
-Uses bcrypt hashes generated at migration-creation time.
-Passwords are documented in CLAUDE.md for agent self-service.
+Creates one admin from NEURA_BOOTSTRAP_ADMIN_EMAIL and NEURA_BOOTSTRAP_ADMIN_PASSWORD
+when both are set; otherwise seeds nothing. There are no default credentials.
 """
 
 from __future__ import annotations
 
+import os
 import secrets
 
 import bcrypt
@@ -29,34 +30,25 @@ def _token() -> str:
     return secrets.token_hex(32)
 
 
-# Fixed UUIDs ensure consistent IDs across environments (dev, staging, prod).
-# Downgrade deletes by ID so it only removes rows this migration actually inserted.
-_USERS = [
-    {
-        "id": "a0000000-0000-0000-0000-000000000001",
-        "email": "abhirup.ghosh@abhirupghosh.com",
-        "name": "Abhirup Ghosh",
-        "password": "***REMOVED***",
-        "role": "admin",
-        "agent_slot": None,
-    },
-    {
-        "id": "a0000000-0000-0000-0000-000000000002",
-        "email": "test@abhirupghosh.com",
-        "name": "Test User",
-        "password": "***REMOVED***",
-        "role": "admin",
-        "agent_slot": None,
-    },
-    {
-        "id": "a0000000-0000-0000-0000-000000000003",
-        "email": "agent@abhirupghosh.com",
-        "name": "Neura Agent",
-        "password": "***REMOVED***",
-        "role": "agent",
-        "agent_slot": "default",
-    },
-]
+# Fixed UUID so downgrade only removes the row this migration inserted.
+_ADMIN_ID = "a0000000-0000-0000-0000-000000000001"
+
+
+def _bootstrap_users() -> list[dict[str, str | None]]:
+    email = os.environ.get("NEURA_BOOTSTRAP_ADMIN_EMAIL", "").strip()
+    password = os.environ.get("NEURA_BOOTSTRAP_ADMIN_PASSWORD", "")
+    if not email or not password:
+        return []
+    return [
+        {
+            "id": _ADMIN_ID,
+            "email": email,
+            "name": "Admin",
+            "password": password,
+            "role": "admin",
+            "agent_slot": None,
+        }
+    ]
 
 
 def upgrade() -> None:
@@ -80,7 +72,7 @@ def upgrade() -> None:
             "(id, email, name, password_hash, api_token, role, agent_slot, is_active) "
             "VALUES (:id, :email, :name, :password_hash, :api_token, :role, :agent_slot, 1)"
         )
-    for u in _USERS:
+    for u in _bootstrap_users():
         conn.execute(
             text(sql),
             {
@@ -99,8 +91,4 @@ def downgrade() -> None:
     from sqlalchemy import text
 
     conn = op.get_bind()
-    for u in _USERS:
-        conn.execute(
-            text("DELETE FROM users WHERE id = :id"),
-            {"id": u["id"]},
-        )
+    conn.execute(text("DELETE FROM users WHERE id = :id"), {"id": _ADMIN_ID})

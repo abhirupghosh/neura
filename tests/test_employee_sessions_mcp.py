@@ -51,7 +51,11 @@ def wire2_scope():
         {
             "type": "http",
             "headers": [(b"neura-session-wire", b"2")],
-            SCOPE_KEY_AUTH: {"kind": "user", "user_id": ACTOR, "email": "employee@abhirupghosh.com"},
+            SCOPE_KEY_AUTH: {
+                "kind": "user",
+                "user_id": ACTOR,
+                "email": "employee@abhirupghosh.com",
+            },
         }
     )
     yield
@@ -110,7 +114,7 @@ async def test_validation_errors_are_safe_and_not_logged(surface, employee_scope
 def test_native_operations_keep_legacy_workbench_tools_and_execution_warnings(surface):
     mcp, _ = surface
     tools = {tool.name: tool for tool in mcp._tool_manager.list_tools()}
-    assert len(tools) == 29
+    assert len(tools) == 32
     assert {"get_context", "record_learning", "upload_evidence", "claim_ticket"} <= tools.keys()
     assert tools["list_native_sessions"].annotations.read_only_hint
     assert not tools["pull_native_session"].annotations.read_only_hint
@@ -232,7 +236,11 @@ async def test_child_shaped_rows_only_for_a_capable_mcp_client(surface, headers,
         {
             "type": "http",
             "headers": headers,
-            SCOPE_KEY_AUTH: {"kind": "user", "user_id": ACTOR, "email": "employee@abhirupghosh.com"},
+            SCOPE_KEY_AUTH: {
+                "kind": "user",
+                "user_id": ACTOR,
+                "email": "employee@abhirupghosh.com",
+            },
         }
     )
     try:

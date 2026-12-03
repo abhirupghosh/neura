@@ -2,6 +2,7 @@
 name = "neura"
 version = "0.1.0"
 description = "Neura: Multi-Source Agent Platform"
+license = "AGPL-3.0-only"
 requires-python = ">=3.12"
 dependencies = [
     "aioboto3>=13.0.0",
@@ -41,22 +42,10 @@ dependencies = [
     # user-uploaded HTML/markdown served on the public share domain.
     "markdown-it-py>=3.0.0",
     "nh3>=0.2.18",
-    # GTM sales vertical → neura-harness (axon) execution substrate.
-    # Pinned to the cut tag v0.5.0 via [tool.uv.sources] below (D27 axon rename:
-    # import root `axon`, dist `axon-harness`).
-    "axon-harness",
-    "temporalio>=1.7.0",
-    # Live review worker and poster import neura_review (runner, render, feedback).
-    # Pinned via [tool.uv.sources]; integration branches repin to their own ref.
-    "neura-review",
 ]
 
 [project.scripts]
 neura = "neura.cli:main"
-# Persistent GTM sales Temporal worker — the process Railway's
-# `neura-sales-worker` service runs. Equivalent to
-# `python -m neura.sales.temporal_worker`. See railway.worker.toml.
-neura-sales-worker = "neura.sales.temporal_worker:main"
 
 [project.optional-dependencies]
 dev = [
@@ -71,12 +60,6 @@ dev = [
     "coverage>=7.0.0",
 ]
 
-[tool.uv.sources]
-# GTM sales vertical pins the harness SDK to the cut tag v0.5.0.
-# Swap `tag` to bump the harness version; `uv lock` repins.
-axon-harness = { git = "https://github.com/abhirupghosh/neura-harness.git", tag = "v0.5.0", subdirectory = "packages/sdk" }
-# neura-review main merge commit (includes PR #39 severity/v2 & P0+P1 inline contract).
-neura-review = { git = "https://github.com/abhirupghosh/neura-review.git", rev = "4007dd7834f3053a36111c519db6b6fa952e0761" }
 
 [build-system]
 requires = ["hatchling"]

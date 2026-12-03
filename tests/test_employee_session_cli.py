@@ -104,9 +104,9 @@ def test_transcript_url_resolves_owner_bound_native_metadata_only(snapshot, owne
         )
 
     with client.SessionClient(transport=httpx.MockTransport(serve)) as connection:
-        assert connection.resolve_reference(f"https://neura.abhirupghosh.com/transcripts/{SID}") == [
-            record
-        ]
+        assert connection.resolve_reference(
+            f"https://neura.abhirupghosh.com/transcripts/{SID}"
+        ) == [record]
     assert len(calls) == 2
     assert all(r.method == "GET" and r.url.host == "api.neura.abhirupghosh.com" for r in calls)
 
@@ -206,7 +206,9 @@ def test_transcript_discovery_visits_all_pages_and_preserves_choices(snapshot):
         )
 
     with client.SessionClient(transport=httpx.MockTransport(serve)) as connection:
-        assert connection.resolve_reference(f"https://neura.abhirupghosh.com/transcripts/{SID}") == [
+        assert connection.resolve_reference(
+            f"https://neura.abhirupghosh.com/transcripts/{SID}"
+        ) == [
             record,
             other,
         ]

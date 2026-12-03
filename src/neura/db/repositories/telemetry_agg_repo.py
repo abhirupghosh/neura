@@ -268,7 +268,7 @@ class TelemetryAggregateRepository(BaseRepository):
            ``repo_name IS NULL`` survive the filter. A catalog
            repository (the ``/repos`` facet keys) matches every
            spelling facts carry for it (``pepper``,
-           ``neura-worktrees``) with no bind argument; any other
+           ``platform-worktrees``) with no bind argument; any other
            key is an exact ``= %s`` match.
         5. ``limit + 1`` (int) — the probe row, see above.
         """
@@ -299,7 +299,7 @@ class TelemetryAggregateRepository(BaseRepository):
 
         # The repo dimension is the catalog repository, as the repo filter
         # below and the ``/repos`` facet read it: every spelling facts carry
-        # (``pepper``, ``neura-worktrees``) is one series, and a name
+        # (``pepper``, ``platform-worktrees``) is one series, and a name
         # outside the catalog (``workspace``) is unattributed (NULL), the
         # ``__none__`` bucket of ``/repos``.
         dim_exprs = {"repo_name": canonical_name_sql("repo_name")}

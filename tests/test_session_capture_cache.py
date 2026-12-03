@@ -930,7 +930,9 @@ def test_backfill_after_checkout_deletion_keeps_the_git_bound_snapshot(
     assert "claude: already_captured_with_repository" in capsys.readouterr().err
     # Resolution finds exactly the Git-bound snapshot, so a transcript URL selects it.
     with session_client.SessionClient(transport=httpx.MockTransport(server)) as api:
-        assert api.resolve_reference(f"https://neura.abhirupghosh.com/transcripts/{SID}") == [record]
+        assert api.resolve_reference(f"https://neura.abhirupghosh.com/transcripts/{SID}") == [
+            record
+        ]
 
 
 def test_grown_session_after_checkout_deletion_uploads_without_a_repository(
@@ -962,7 +964,9 @@ def test_grown_session_after_checkout_deletion_uploads_without_a_repository(
         lambda *_, **__: session_client.SessionClient(transport=httpx.MockTransport(server)),
     )
     root = argparse_root()
-    args = root.parse_args(["sessions", "pull", f"https://neura.abhirupghosh.com/transcripts/{SID}"])
+    args = root.parse_args(
+        ["sessions", "pull", f"https://neura.abhirupghosh.com/transcripts/{SID}"]
+    )
     assert cli.run_sessions_command(args) == 1
     assert "Multiple native snapshots match" in capsys.readouterr().err
 

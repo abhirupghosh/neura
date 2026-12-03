@@ -13,7 +13,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_ci_adds_secrets_only_to_dependency_installs_without_passing_token_args(tmp_path):
+def test_ci_builds_without_credentials_and_secret_mounts_render_cleanly(tmp_path):
     shutil.copytree(ROOT / "scripts", tmp_path / "scripts")
     shutil.copyfile(ROOT / "Dockerfile", tmp_path / "Dockerfile")
     docker = tmp_path / "docker"
@@ -42,19 +42,16 @@ def test_ci_adds_secrets_only_to_dependency_installs_without_passing_token_args(
         text=True,
         check=True,
     )
+    # Public CI builds the image without private credentials.
     args = json.loads((tmp_path / "docker-args.json").read_text())
-    assert args == [
-        "build",
-        "--file",
-        str(tmp_path / "Dockerfile.ci"),
-        "--secret",
-        "id=GH_TOKEN,env=GH_TOKEN",
-        "--secret",
-        "id=NEURA_REVIEW_REPO_TOKEN,env=NEURA_REVIEW_REPO_TOKEN",
-        "-t",
-        "neura-api:ci",
-        ".",
-    ]
+    assert args == ["build", "-t", "neura-api:ci", "."]
+    # Builds that do hold credentials render secret mounts with scripts/dockerfile-ci.py.
+    subprocess.run(
+        [sys.executable, "scripts/dockerfile-ci.py"],
+        cwd=tmp_path,
+        stdout=(tmp_path / "Dockerfile.ci").open("w"),
+        check=True,
+    )
     original = (ROOT / "Dockerfile").read_text()
     rendered = (tmp_path / "Dockerfile.ci").read_text()
     assert "--mount=type=secret" not in original

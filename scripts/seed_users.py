@@ -6,7 +6,8 @@ Usage:
     uv run python scripts/seed_users.py --reset      # Delete and re-insert
     uv run python scripts/seed_users.py --list       # Show existing users
 
-Requires DATABASE_URL or POSTGRES_* env vars to be set.
+Requires DATABASE_URL or POSTGRES_* env vars, plus NEURA_BOOTSTRAP_ADMIN_EMAIL and
+NEURA_BOOTSTRAP_ADMIN_PASSWORD for the admin account to create.
 """
 
 from __future__ import annotations
@@ -22,30 +23,16 @@ from urllib.parse import parse_qs, urlparse, urlunparse
 import asyncpg
 import bcrypt
 
-# Default users to seed
-SEED_USERS = [
-    {
-        "email": "abhirup.ghosh@abhirupghosh.com",
-        "name": "Abhirup Ghosh",
-        "password": "***REMOVED***",
-        "role": "admin",
-        "agent_slot": None,
-    },
-    {
-        "email": "test@abhirupghosh.com",
-        "name": "Test User",
-        "password": "***REMOVED***",
-        "role": "admin",
-        "agent_slot": None,
-    },
-    {
-        "email": "agent@abhirupghosh.com",
-        "name": "Neura Agent",
-        "password": "***REMOVED***",
-        "role": "agent",
-        "agent_slot": "default",
-    },
-]
+
+def seed_users() -> list[dict[str, str | None]]:
+    """The bootstrap admin from the environment; there are no default credentials."""
+    email = os.environ.get("NEURA_BOOTSTRAP_ADMIN_EMAIL", "").strip()
+    password = os.environ.get("NEURA_BOOTSTRAP_ADMIN_PASSWORD", "")
+    if not email or not password:
+        sys.exit("Set NEURA_BOOTSTRAP_ADMIN_EMAIL and NEURA_BOOTSTRAP_ADMIN_PASSWORD.")
+    return [
+        {"email": email, "name": "Admin", "password": password, "role": "admin", "agent_slot": None}
+    ]
 
 
 def _normalize_asyncpg_dsn(url: str) -> str:
@@ -103,7 +90,7 @@ def hash_password(password: str) -> str:
 
 async def seed(conn: asyncpg.Connection, *, reset: bool = False) -> None:
     async with conn.transaction():
-        for user in SEED_USERS:
+        for user in seed_users():
             if reset:
                 await conn.execute("DELETE FROM users WHERE email = $1", user["email"])
 
@@ -141,8 +128,7 @@ async def list_users(conn: asyncpg.Connection) -> None:
         active = "active" if row["is_active"] else "inactive"
         slot = f", slot={row['agent_slot']}" if row["agent_slot"] else ""
         print(
-            f"  {row['email']} ({row['name']}) - "
-            f"role={row['role']}, {active}{slot}, id={row['id']}"
+            f"  {row['email']} ({row['name']}) - role={row['role']}, {active}{slot}, id={row['id']}"
         )
 
 

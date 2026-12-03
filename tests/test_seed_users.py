@@ -23,54 +23,33 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 
 
 class TestSeedUsersMigration:
-    """Test the 005_seed_users migration logic."""
+    """005_seed_users seeds only the env-configured bootstrap admin."""
 
     def _load(self) -> object:
         return _load_module("_seed_005", _MIGRATIONS_DIR / "005_seed_users.py")
 
-    def test_migration_defines_three_users(self) -> None:
-        mod = self._load()
-        assert len(mod._USERS) == 3
+    def test_no_users_without_bootstrap_env(self, monkeypatch) -> None:
+        monkeypatch.delenv("NEURA_BOOTSTRAP_ADMIN_EMAIL", raising=False)
+        monkeypatch.delenv("NEURA_BOOTSTRAP_ADMIN_PASSWORD", raising=False)
+        assert self._load()._bootstrap_users() == []
 
-    def test_migration_user_emails(self) -> None:
-        mod = self._load()
-        emails = {u["email"] for u in mod._USERS}
-        assert emails == {
-            "abhirup.ghosh@abhirupghosh.com",
-            "test@abhirupghosh.com",
-            "agent@abhirupghosh.com",
-        }
+    def test_email_without_password_seeds_nothing(self, monkeypatch) -> None:
+        monkeypatch.setenv("NEURA_BOOTSTRAP_ADMIN_EMAIL", "admin@example.com")
+        monkeypatch.delenv("NEURA_BOOTSTRAP_ADMIN_PASSWORD", raising=False)
+        assert self._load()._bootstrap_users() == []
 
-    def test_migration_roles(self) -> None:
+    def test_bootstrap_admin_from_env(self, monkeypatch) -> None:
+        monkeypatch.setenv("NEURA_BOOTSTRAP_ADMIN_EMAIL", " admin@example.com ")
+        monkeypatch.setenv("NEURA_BOOTSTRAP_ADMIN_PASSWORD", "s3cret-pass")
         mod = self._load()
-        roles = {u["email"]: u["role"] for u in mod._USERS}
-        assert roles["abhirup.ghosh@abhirupghosh.com"] == "admin"
-        assert roles["test@abhirupghosh.com"] == "admin"
-        assert roles["agent@abhirupghosh.com"] == "agent"
-
-    def test_agent_user_has_default_slot(self) -> None:
-        mod = self._load()
-        agent = next(u for u in mod._USERS if u["email"] == "agent@abhirupghosh.com")
-        assert agent["agent_slot"] == "default"
+        [user] = mod._bootstrap_users()
+        assert user["email"] == "admin@example.com"
+        assert user["password"] == "s3cret-pass"
+        assert user["role"] == "admin"
+        assert user["id"] == mod._ADMIN_ID
 
     def test_hash_produces_bcrypt(self) -> None:
-        mod = self._load()
-        h = mod._hash("test-password")
-        assert h.startswith("$2b$")
-
-    def test_each_user_has_unique_id(self) -> None:
-        mod = self._load()
-        ids = [u["id"] for u in mod._USERS]
-        assert len(ids) == len(set(ids))
-
-    def test_ids_are_fixed_not_random(self) -> None:
-        """Fixed UUIDs ensure consistent IDs across environments."""
-        mod = self._load()
-        ids = [u["id"] for u in mod._USERS]
-        # Reload the module and verify IDs are identical (deterministic)
-        mod2 = _load_module("_seed_005_reload", _MIGRATIONS_DIR / "005_seed_users.py")
-        ids2 = [u["id"] for u in mod2._USERS]
-        assert ids == ids2
+        assert self._load()._hash("test-password").startswith("$2b$")
 
     def test_revision_chain(self) -> None:
         mod = self._load()
@@ -79,23 +58,25 @@ class TestSeedUsersMigration:
 
 
 class TestSeedScript:
-    """Test the scripts/seed_users.py management script."""
+    """scripts/seed_users.py reads the same bootstrap admin from the environment."""
 
     def _load(self) -> object:
         return _load_module("_seed_script", _SCRIPTS_DIR / "seed_users.py")
 
     def test_hash_password_returns_bcrypt(self) -> None:
-        mod = self._load()
-        h = mod.hash_password("test")
-        assert h.startswith("$2b$")
+        assert self._load().hash_password("test").startswith("$2b$")
 
-    def test_seed_users_list_has_three_entries(self) -> None:
-        mod = self._load()
-        assert len(mod.SEED_USERS) == 3
+    def test_seed_users_requires_bootstrap_env(self, monkeypatch) -> None:
+        import pytest
 
-    def test_seed_users_emails_match_migration(self) -> None:
-        script = self._load()
+        monkeypatch.delenv("NEURA_BOOTSTRAP_ADMIN_EMAIL", raising=False)
+        monkeypatch.delenv("NEURA_BOOTSTRAP_ADMIN_PASSWORD", raising=False)
+        with pytest.raises(SystemExit):
+            self._load().seed_users()
+
+    def test_seed_users_matches_migration(self, monkeypatch) -> None:
+        monkeypatch.setenv("NEURA_BOOTSTRAP_ADMIN_EMAIL", "admin@example.com")
+        monkeypatch.setenv("NEURA_BOOTSTRAP_ADMIN_PASSWORD", "s3cret-pass")
+        script = self._load().seed_users()
         migration = _load_module("_seed_005_check", _MIGRATIONS_DIR / "005_seed_users.py")
-        script_emails = {u["email"] for u in script.SEED_USERS}
-        migration_emails = {u["email"] for u in migration._USERS}
-        assert script_emails == migration_emails
+        assert [u["email"] for u in script] == [u["email"] for u in migration._bootstrap_users()]

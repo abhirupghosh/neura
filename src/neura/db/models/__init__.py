@@ -22,15 +22,6 @@ from neura.db.models.conversation import (
     MessageRole,
     MessageStatus,
 )
-from neura.db.models.outreach_lead import (
-    LeadStatus,
-    OutreachLead,
-    OutreachLeadContact,
-    OutreachLeadLink,
-    OutreachLeadList,
-    OutreachLeadTouch,
-    TouchChannel,
-)
 from neura.db.models.user import User
 from neura.db.models.user_api_token import (
     ApiTokenCapExceededError,
@@ -60,13 +51,6 @@ __all__ = [
     "User",
     "UserApiToken",
     "ApiTokenCapExceededError",
-    "LeadStatus",
-    "OutreachLead",
-    "OutreachLeadContact",
-    "OutreachLeadLink",
-    "OutreachLeadList",
-    "OutreachLeadTouch",
-    "TouchChannel",
     "WebsiteInquiry",
     "WebsiteInquiryFormType",
     "WebsiteInquiryProcessingStatus",

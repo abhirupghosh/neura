@@ -126,7 +126,7 @@ class TestMatch:
         notion = _FakeNotionClient(
             [
                 {
-                    "results": [_person("nid", "ABHIRUP@neura.ai")],
+                    "results": [_person("nid", "ABHIRUP@ABHIRUPGHOSH.COM")],
                     "next_cursor": None,
                     "has_more": False,
                 }

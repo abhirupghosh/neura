@@ -94,6 +94,8 @@ def _env(tmp_path: Path) -> dict[str, str]:
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_ALLOW_PROTOCOL": "file",
+        # A reviewer credential must be present or the script skips the fetch.
+        "NEURA_REVIEW_REPO_TOKEN": "test-token",
     }
 
 
@@ -142,3 +144,14 @@ def test_refuses_to_reuse_an_existing_directory(tmp_path, sources):
     )
     assert result.returncode != 0
     assert "already exists" in result.stderr
+
+
+def test_without_a_reviewer_credential_the_fetch_is_skipped(tmp_path):
+    script = Path(__file__).resolve().parents[1] / "scripts/fetch-review-inputs.sh"
+    env = {k: v for k, v in _env(tmp_path).items() if k != "NEURA_REVIEW_REPO_TOKEN"}
+    env["NEURA_BUILD_SECRET_DIR"] = str(tmp_path / "no-secrets")
+    out = tmp_path / "out"
+    result = subprocess.run([str(script), str(out)], env=env, capture_output=True, text=True)
+    assert result.returncode == 0
+    assert out.is_dir()
+    assert list(out.iterdir()) == []

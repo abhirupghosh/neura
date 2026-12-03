@@ -21,7 +21,9 @@ from neura.server.identity_oauth import (
 
 
 def test_require_company_email_accepts_neura() -> None:
-    assert require_company_email("Abhirup.Ghosh@Neura.ai") == "abhirup.ghosh@abhirupghosh.com"
+    assert (
+        require_company_email("Abhirup.Ghosh@AbhirupGhosh.com") == "abhirup.ghosh@abhirupghosh.com"
+    )
 
 
 def test_require_company_email_rejects_personal() -> None:

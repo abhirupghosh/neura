@@ -774,7 +774,9 @@ def test_unverified_email_link_cannot_write_credentials_or_identities(
     client = TestClient(_app(router, {}), raise_server_exceptions=False)
 
     with _stored_admin_reachable_only_by_email():
-        kwargs = {"headers": _headers_for("random-unused-uuid", email="abhirup.ghosh@abhirupghosh.com")}
+        kwargs = {
+            "headers": _headers_for("random-unused-uuid", email="abhirup.ghosh@abhirupghosh.com")
+        }
         if body is not None:
             kwargs["json"] = body
         response = getattr(client, method)(path, **kwargs)

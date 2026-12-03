@@ -12,9 +12,7 @@ from neura.agent_orchestrator.ticket_id import (
 
 
 def test_format_github_ticket_id() -> None:
-    assert format_github_ticket_id("abhirupghosh", "neura", 42) == (
-        "abhirupghosh/neura#42"
-    )
+    assert format_github_ticket_id("abhirupghosh", "neura", 42) == ("abhirupghosh/neura#42")
     assert format_github_ticket_id("o", "r", "7") == "o/r#7"
 
 

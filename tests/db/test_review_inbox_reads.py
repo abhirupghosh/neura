@@ -58,7 +58,7 @@ def test_filters_add_clauses_and_arguments_in_order() -> None:
     )
     sql, args = inbox_query(_T, filters)
     assert _placeholders(sql) == len(args)
-    assert args.count("abhirupghosh/platform") == 4
+    assert args.count("abhirupghosh/neura") == 4
     assert args[-5:] == ["%dev\\_1\\%%", 2, 4, 10, 30]
     assert "pr_state IN ('closed', 'merged')" in sql
     assert "author_login ILIKE %s ESCAPE" in sql

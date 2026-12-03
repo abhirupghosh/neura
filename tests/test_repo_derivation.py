@@ -55,9 +55,10 @@ class TestWorktreeSubtree:
         ) == ("neura", "feat+neura-644-telemetry-ingestion")
 
     def test_worktree_with_trailing_slash(self) -> None:
-        assert derive_repo_from_cwd(
-            "/home/abhirup/code/neura/.claude/worktrees/my-branch/"
-        ) == ("neura", "my-branch")
+        assert derive_repo_from_cwd("/home/abhirup/code/neura/.claude/worktrees/my-branch/") == (
+            "neura",
+            "my-branch",
+        )
 
     def test_deeper_inside_worktree_still_resolves(self) -> None:
         # This is the edge case the brief calls out: deeper paths inside
@@ -85,9 +86,10 @@ class TestBareHomedir:
 
 class TestT3AndDataCodeWorktrees:
     def test_t3_worktree_uses_repo_not_hash(self) -> None:
-        assert derive_repo_from_cwd(
-            "/home/abhirup/.t3/worktrees/neura/t3code-10246a35"
-        ) == ("neura", "t3code-10246a35")
+        assert derive_repo_from_cwd("/home/abhirup/.t3/worktrees/neura/t3code-10246a35") == (
+            "neura",
+            "t3code-10246a35",
+        )
 
     def test_t3_worktree_src_subdir(self) -> None:
         assert derive_repo_from_cwd(
@@ -101,22 +103,23 @@ class TestT3AndDataCodeWorktrees:
         )
 
     def test_data_code_dot_worktrees(self) -> None:
-        assert derive_repo_from_cwd(
-            "/home/abhirup/data/code/neura/.worktrees/db-unification"
-        ) == ("neura", "db-unification")
+        assert derive_repo_from_cwd("/home/abhirup/data/code/neura/.worktrees/db-unification") == (
+            "neura",
+            "db-unification",
+        )
 
 
 class TestSiblingWorktreeRoots:
     """``<anything>/<repo>-worktrees/<branch>`` — 85% of one teammate's cwds."""
 
     def test_named_worktree_root_yields_repo_and_branch(self) -> None:
-        assert derive_repo_from_cwd("/home/sam/neura-worktrees/acme-gmail") == (
+        assert derive_repo_from_cwd("/home/sam/platform-worktrees/acme-gmail") == (
             "platform",
             "acme-gmail",
         )
 
     def test_named_worktree_root_with_tail(self) -> None:
-        assert derive_repo_from_cwd("/home/sam/neura-worktrees/acme-gmail/src/neura") == (
+        assert derive_repo_from_cwd("/home/sam/platform-worktrees/acme-gmail/src/neura") == (
             "platform",
             "acme-gmail",
         )
@@ -139,9 +142,10 @@ class TestSiblingWorktreeRoots:
     def test_in_repo_worktrees_still_keep_their_repo(self) -> None:
         # Regression guard: the generic ``/worktrees/`` rule must not
         # shadow the clone-root rules.
-        assert derive_repo_from_cwd(
-            "/home/abhirup/code/neura/.claude/worktrees/feat-y"
-        ) == ("neura", "feat-y")
+        assert derive_repo_from_cwd("/home/abhirup/code/neura/.claude/worktrees/feat-y") == (
+            "neura",
+            "feat-y",
+        )
 
 
 class TestToolPrivateWorktreeRoots:
@@ -209,7 +213,7 @@ class TestFileScheme:
         )
 
     def test_file_url_worktree(self) -> None:
-        assert derive_repo_from_cwd("file:///home/sam/neura-worktrees/acme-gmail") == (
+        assert derive_repo_from_cwd("file:///home/sam/platform-worktrees/acme-gmail") == (
             "platform",
             "acme-gmail",
         )
@@ -543,7 +547,7 @@ class TestRepoLocatorMatchesCwdRules:
         from neura.telemetry.repo_derivation import repo_locator_from_path
 
         assert repo_locator_from_path(
-            "/home/sam/neura-worktrees/acme-gmail/src/neura/main.py"
+            "/home/sam/platform-worktrees/acme-gmail/src/neura/main.py"
         ) == ("platform", "src/neura/main.py")
 
     def test_clone_root_file_unchanged(self) -> None:

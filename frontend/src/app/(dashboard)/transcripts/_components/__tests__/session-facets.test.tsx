@@ -526,7 +526,7 @@ describe("SessionFacets — list scroll and search", () => {
       list?.contains(container.querySelector("[data-testid='session-facet-person-all']")),
     ).toBe(false);
 
-    await typeInto("session-facet-person-search", "arj");
+    await typeInto("session-facet-person-search", "jor");
     const members = Array.from(
       container.querySelectorAll("[data-testid='session-facet-person-member']"),
     );

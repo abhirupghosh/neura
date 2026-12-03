@@ -335,7 +335,7 @@ def test_read_returns_runs_and_findings_for_the_pr() -> None:
     client, store = _client()
     _post(client, golden_review())
     store.findings = [_finding_row()]
-    resp = client.get("/api/prs/abhirupghosh/Neura/195/review")
+    resp = client.get("/api/prs/abhirupghosh/Platform/195/review")
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert (body["repo"], body["pr_number"], body["shadow"]) == ("abhirupghosh/platform", 195, True)

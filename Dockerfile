@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# ---- builder: resolve Python deps, including both private git dependencies ----
+# ---- builder: resolve Python deps ----
 # Railway supplies builder ARGs. CI adds ephemeral secret mounts with
 # scripts/dockerfile-ci.py because Railway's parser rejects secret mounts.
 # Credentials are returned to Git over its helper protocol, never embedded in URLs.

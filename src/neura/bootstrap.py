@@ -560,10 +560,6 @@ def create_app_context(settings: Settings) -> AppContext:
 
             website_inquiry_repo = WebsiteInquiryRepository(db_pool)
 
-            from neura.db.repositories.outreach_lead_repo import OutreachLeadRepository
-
-            lead_repo = OutreachLeadRepository(db_pool)
-
             # neura-review shadow seam (main app DB, migration 087).
             from neura.db.repositories.review_repo import ReviewRepository
 

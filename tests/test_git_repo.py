@@ -131,7 +131,7 @@ class TestRepoManagerMultiRepo:
     def test_repo_clone_path(self, bare_base):
         mgr = RepoManager(bare_base)
         p = mgr._repo_clone_path("abhirupghosh", "platform")
-        assert p == bare_base / "abhirupghosh__neura.git"
+        assert p == bare_base / "abhirupghosh__platform.git"
 
     def test_repo_clone_path_preserves_case(self, bare_base):
         mgr = RepoManager(bare_base)

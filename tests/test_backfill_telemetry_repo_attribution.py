@@ -95,7 +95,7 @@ async def test_mcp_survives_a_file_paths_candidate_without_lookup() -> None:
 @pytest.mark.asyncio
 async def test_bogus_home_pair_is_rederived() -> None:
     row = _row(
-        cwd="/home/sam/neura-worktrees/acme-gmail",
+        cwd="/home/sam/platform-worktrees/acme-gmail",
         repo_owner="home",
         repo_name="dev",
         repo_source="git_remote",
@@ -126,7 +126,7 @@ async def test_stale_cwd_heuristic_key_is_cleared() -> None:
 @pytest.mark.asyncio
 async def test_new_name_never_inherits_previous_owner() -> None:
     row = _row(
-        cwd="/home/sam/neura-worktrees/x",
+        cwd="/home/sam/platform-worktrees/x",
         repo_owner="abhirupghosh",
         repo_name="neura",
         repo_source="file_paths",
@@ -186,7 +186,7 @@ async def test_file_paths_is_not_cleared_for_want_of_evidence() -> None:
 @pytest.mark.asyncio
 async def test_file_paths_is_replaced_by_a_cwd_candidate() -> None:
     row = _row(
-        cwd="/home/sam/neura-worktrees/x",
+        cwd="/home/sam/platform-worktrees/x",
         repo_name="neura-frontend",
         repo_source="file_paths",
     )
@@ -210,10 +210,10 @@ class _PathConn:
 
 @pytest.mark.asyncio
 async def test_touch_repos_are_recomputed_from_the_path_not_the_stored_name() -> None:
-    # Old ingest stored ``neura-worktrees`` / ``worksheets`` as repo keys.
+    # Old ingest stored ``platform-worktrees`` / ``worksheets`` as repo keys.
     conn = _PathConn(
         [
-            ("/home/dev/code/neura-worktrees/br/src/a.py", None, "neura-worktrees", 5),
+            ("/home/dev/code/platform-worktrees/br/src/a.py", None, "platform-worktrees", 5),
             ("/home/dev/code/worksheets/tmp/notes.md", None, "worksheets", 9),
             ("/home/dev/code/neura-frontend/app/page.tsx", None, "neura-frontend", 3),
         ]
@@ -263,7 +263,7 @@ async def test_username_equal_to_repo_is_preserved() -> None:
 @pytest.mark.asyncio
 async def test_jev_is_replaced_by_a_cwd_candidate() -> None:
     row = _row(
-        cwd="/home/sam/neura-worktrees/x",
+        cwd="/home/sam/platform-worktrees/x",
         repo_owner="abhirupghosh",
         repo_name="neura-frontend",
         repo_source="jev",

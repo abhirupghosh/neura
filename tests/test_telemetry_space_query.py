@@ -22,9 +22,7 @@ _CLAUDE_READ = {
             {
                 "type": "tool_use",
                 "name": "Read",
-                "input": {
-                    "file_path": ("/home/abhirup/data/code/neura/src/neura/config.py")
-                },
+                "input": {"file_path": ("/home/abhirup/data/code/neura/src/neura/config.py")},
             }
         ]
     },

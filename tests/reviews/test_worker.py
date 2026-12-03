@@ -152,7 +152,7 @@ async def test_review_job_end_to_end(monkeypatch) -> None:
     assert ("publish_review", "ingested-1") in poster.calls
     assert runner.labels[0] == {
         "neura-review": "1",
-        "repo": "abhirupghosh.neura",
+        "repo": "abhirupghosh.platform",
         "pr": "1",
         "job": job["id"],
     }
@@ -577,6 +577,7 @@ async def test_session_storage_failure_does_not_drop_an_ingested_review():
 async def test_incremental_rollover_carries_findings_threads_and_recent_events(
     monkeypatch, over_context
 ):
+    pytest.importorskip("neura_review.agent.turn")
     from neura.github.client import GitHubClient
 
     worker, jobs, poster, reviews, runner, sessions = await _setup()

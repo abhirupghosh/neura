@@ -624,7 +624,9 @@ class TestPopulateUserFromProxy:
         repo.get_by_id.return_value = None
         repo.get_by_email_any_status.return_value = None
 
-        created_user = self._user("better-auth-user-id", "new.person@abhirupghosh.com", "New Person")
+        created_user = self._user(
+            "better-auth-user-id", "new.person@abhirupghosh.com", "New Person"
+        )
         repo.create.return_value = created_user
 
         with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):

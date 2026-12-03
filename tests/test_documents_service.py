@@ -132,7 +132,9 @@ class TestShareUrl:
 
     def test_project_uses_app_base_with_d_prefix(self) -> None:
         row = {"visibility": "project", "share_token": "tok123"}
-        url = share_url(row, public_docs_base="https://share.x", app_base="https://app.abhirupghosh.com")
+        url = share_url(
+            row, public_docs_base="https://share.x", app_base="https://app.abhirupghosh.com"
+        )
         assert url == "https://app.abhirupghosh.com/d/tok123"
 
     def test_public_relative_fallback_when_base_empty(self) -> None:

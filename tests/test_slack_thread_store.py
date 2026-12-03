@@ -357,7 +357,9 @@ class TestConfigureUserMap:
         )
 
         assert resolve_email("abhirup.ghosh@abhirupghosh.com") == "i-abhirup.ghosh@abhirupghosh.com"
-        assert resolve_email("i-abhirup.ghosh@abhirupghosh.com") == "i-abhirup.ghosh@abhirupghosh.com"
+        assert (
+            resolve_email("i-abhirup.ghosh@abhirupghosh.com") == "i-abhirup.ghosh@abhirupghosh.com"
+        )
         assert resolve_email("unknown@example.com") == "unknown@example.com"
 
     def test_empty_list_value_skipped(self):

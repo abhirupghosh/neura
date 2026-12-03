@@ -640,13 +640,13 @@ async def test_catalog_repo_filter_counts_every_spelling(
 ) -> None:
     """Review finding: ``/repos`` offers the catalog name, facts keep ingest's spelling.
 
-    ``platform`` must count facts stamped ``neura-worktrees`` / ``pepper``;
+    ``platform`` must count facts stamped ``platform-worktrees`` / ``pepper``;
     a key outside the catalog stays an exact match.
     """
     user_id = f"itest-catalog-{uuid.uuid4().hex[:8]}"
     t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
     try:
-        for name in ("platform", "neura-worktrees", "pepper", "workspace"):
+        for name in ("platform", "platform-worktrees", "pepper", "workspace"):
             sid = await _seed_session(pool, user_id=user_id, repo_name=name)
             await _seed_event(
                 pool,
@@ -1192,7 +1192,7 @@ class TestQueryUserScopeSql:
             from_=datetime(2026, 5, 29, tzinfo=UTC),
             to=datetime(2026, 5, 30, tzinfo=UTC),
             user_id=None,
-            repo_name="neura",
+            repo_name="side-project",
             group_by="user",
             limit=5,
         )
@@ -1200,7 +1200,7 @@ class TestQueryUserScopeSql:
         assert "user_id = " not in sql
         assert "repo_name = %s" in sql
         assert "bucket >= %s" in sql and "bucket < %s" in sql
-        assert args[2] == "neura"
+        assert args[2] == "side-project"
 
 
 class TestQueryTruncation:

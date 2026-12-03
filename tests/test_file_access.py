@@ -16,9 +16,7 @@ def test_claude_read_and_edit() -> None:
                 {
                     "type": "tool_use",
                     "name": "Read",
-                    "input": {
-                        "file_path": "/home/abhirup/data/code/neura/src/neura/config.py"
-                    },
+                    "input": {"file_path": "/home/abhirup/data/code/neura/src/neura/config.py"},
                 },
                 {
                     "type": "tool_use",
@@ -202,8 +200,7 @@ def test_same_file_two_worktrees_share_locator() -> None:
                     "name": "Read",
                     "input": {
                         "file_path": (
-                            "/home/abhirup/code/neura/.claude/worktrees/"
-                            "feat-x/src/neura/config.py"
+                            "/home/abhirup/code/neura/.claude/worktrees/feat-x/src/neura/config.py"
                         )
                     },
                 }
@@ -218,8 +215,7 @@ def test_same_file_two_worktrees_share_locator() -> None:
                     "name": "Read",
                     "input": {
                         "file_path": (
-                            "/home/abhirup/.t3/worktrees/neura/"
-                            "t3code-10246a35/src/neura/config.py"
+                            "/home/abhirup/.t3/worktrees/neura/t3code-10246a35/src/neura/config.py"
                         )
                     },
                 }
@@ -312,9 +308,7 @@ def test_codex_git_diff_dash_dash_and_add() -> None:
             "command": ["git", "diff", "--", "src/neura/config.py"],
         }
     }
-    diff_rows = extract_knowledge_touches(
-        diff_payload, provider="codex", repo_name="neura"
-    )
+    diff_rows = extract_knowledge_touches(diff_payload, provider="codex", repo_name="neura")
     assert [(r.locator, r.action, r.via) for r in diff_rows] == [
         ("src/neura/config.py", "read", "codex.exec.git")
     ]
@@ -534,15 +528,11 @@ def test_grok_write_and_search_replace_are_file_touches() -> None:
         "tool_calls": [
             {
                 "name": "read_file",
-                "arguments": json.dumps(
-                    {"target_file": "/home/abhirup/neura/src/neura/config.py"}
-                ),
+                "arguments": json.dumps({"target_file": "/home/abhirup/neura/src/neura/config.py"}),
             },
             {
                 "name": "search_replace",
-                "arguments": json.dumps(
-                    {"file_path": "/home/abhirup/neura/src/neura/config.py"}
-                ),
+                "arguments": json.dumps({"file_path": "/home/abhirup/neura/src/neura/config.py"}),
             },
             {
                 "name": "write",
@@ -571,9 +561,7 @@ def test_space_rows_from_event_payloads_rebuilds_city_input() -> None:
                 {
                     "type": "tool_use",
                     "name": "Read",
-                    "input": {
-                        "file_path": ("/home/abhirup/data/code/neura/src/neura/config.py")
-                    },
+                    "input": {"file_path": ("/home/abhirup/data/code/neura/src/neura/config.py")},
                 },
                 {
                     "type": "tool_use",

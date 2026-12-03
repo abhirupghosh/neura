@@ -59,7 +59,10 @@ def test_extra_sessions_link_to_the_review_on_neura():
     rows = [_session(session_id=f"sid-{i}", session_count=10, digest_title=None) for i in range(8)]
     body = coding_sessions_section(rows, origin=ORIGIN)
     assert "sid-0" in body and "sid-7" in body
-    assert "and 2 more on [Neura](https://neura.abhirupghosh.com/reviews/acme/widget/4#sessions)" in body
+    assert (
+        "and 2 more on [Neura](https://neura.abhirupghosh.com/reviews/acme/widget/4#sessions)"
+        in body
+    )
 
 
 def test_append_is_once_and_skips_an_empty_list():

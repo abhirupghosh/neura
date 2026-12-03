@@ -28,7 +28,7 @@ repository (:mod:`neura.telemetry.repo_catalog`: ``workspace``,
 ``git_context`` values, and a touched path one of the host's git roots names,
 are kept even outside the catalog — the catalog is stale then, not the
 evidence). A catalog repository under another spelling
-(``neura-worktrees``) is a repository: :func:`run_normalize_steps` moves it
+(``platform-worktrees``) is a repository: :func:`run_normalize_steps` moves it
 onto the catalog name, no model call.
 
 **Writes — never over evidence** (:func:`replace_family_inference`, one short
@@ -885,7 +885,7 @@ async def run_normalize_steps(
 ) -> NormalizeResult:
     """Move deterministic attributions under another spelling onto the catalog name.
 
-    ``neura-worktrees`` → ``platform``, ``pepper`` → ``platform``, ``ui`` →
+    ``platform-worktrees`` → ``platform``, ``pepper`` → ``platform``, ``ui`` →
     ``UI``: per session (optimistic, a savepoint each) the repository name
     (and the owner, when none was observed), its ``primary`` fan-out row, the
     de-normalised ``telemetry_fact_events.repo_name`` and the family digest's

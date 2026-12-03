@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
 
 from neura.config import Settings
+
+# The PR-review engine (neura_review) is an optional install. Skip the suites that
+# import it at module load when it is absent.
+if importlib.util.find_spec("neura_review") is None:
+    collect_ignore = [
+        "test_reviews_mcp_pg.py",
+        "reviews/test_status_bridge_store_integration.py",
+    ]
 
 
 @pytest.fixture

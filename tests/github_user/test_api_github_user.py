@@ -510,9 +510,7 @@ def test_path_validation(repo, audit, path) -> None:
 @respx.mock
 async def test_merge_head_sha_mismatch_never_calls_merge(repo, audit) -> None:
     await _connect(repo)
-    respx.get(f"{API}/repos/abhirupghosh/neura/pulls/7").mock(
-        return_value=_pull(head=OTHER_HEAD)
-    )
+    respx.get(f"{API}/repos/abhirupghosh/neura/pulls/7").mock(return_value=_pull(head=OTHER_HEAD))
     merge = respx.put(f"{API}/repos/abhirupghosh/neura/pulls/7/merge")
     with _client(repo, audit) as client:
         response = client.post(

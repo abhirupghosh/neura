@@ -265,9 +265,7 @@ def test_ticket_fanout_claim_fallback_and_no_recipient() -> None:
         assert fanout.status_code == 201
         got = {item["session_id"] for item in fanout.json()["deliveries"]}
         assert got == {str(session_a), str(session_b)}
-        claims.by_ticket["abhirupghosh/neura#541"] = SimpleNamespace(
-            claimed_by_user_id="user-b"
-        )
+        claims.by_ticket["abhirupghosh/neura#541"] = SimpleNamespace(claimed_by_user_id="user-b")
         fallback = _post(
             client,
             to={"ticket_id": "abhirupghosh/neura#541"},

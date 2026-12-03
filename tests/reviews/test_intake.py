@@ -47,7 +47,7 @@ def pr_event(action: str = "opened", **pr: Any) -> dict[str, Any]:
 
 
 def test_allowlist_is_lowercased_and_drops_malformed_entries() -> None:
-    raw = " abhirupghosh/Neura , abhirupghosh/neura-frontend,,bad, a/b/c, x y/z "
+    raw = " abhirupghosh/Platform , abhirupghosh/neura-frontend,,bad, a/b/c, x y/z "
     assert parse_allowlist(raw) == frozenset(
         {"abhirupghosh/platform", "abhirupghosh/neura-frontend"}
     )

@@ -120,7 +120,7 @@ async def test_resolver_caches_per_pr_and_expires() -> None:
 
     clock = Clock()
     r = sp.StackResolver(resolve, ttl_s=300, clock=clock)
-    first = await r.resolve(1, "abhirupghosh/Neura", 10)
+    first = await r.resolve(1, "abhirupghosh/Platform", 10)
     assert await r.resolve(1, REPO, 10) is first
     assert len(calls) == 1 and calls[0][1] == REPO
     clock.t = 301

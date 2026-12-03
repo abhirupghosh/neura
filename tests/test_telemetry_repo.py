@@ -1326,16 +1326,11 @@ class TestSessionListRollUpAgainstPostgres:
         assert rollup["neura"]["root_session_count"] == 1
         # The rail's orphan count follows the facets of the list it opens.
         assert (
-            await sessions.count_for_user(
-                user_id=user_id, repo_name="neura-frontend", orphans=True
-            )
+            await sessions.count_for_user(user_id=user_id, repo_name="neura-frontend", orphans=True)
             == len(orphans_in_other)
             == 1
         )
-        assert (
-            await sessions.count_for_user(user_id=user_id, repo_name="neura", orphans=True)
-            == 0
-        )
+        assert await sessions.count_for_user(user_id=user_id, repo_name="neura", orphans=True) == 0
 
 
 @requires_db

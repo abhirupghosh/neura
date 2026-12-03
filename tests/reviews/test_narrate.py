@@ -145,6 +145,7 @@ def test_handler_is_registered() -> None:
 
 
 async def test_success_stores_and_rerenders_the_summary() -> None:
+    pytest.importorskip("neura_review.router.model_map")
     finding = {
         "fingerprint": "0" * 16,
         "severity": "P1",
@@ -171,15 +172,14 @@ async def test_success_stores_and_rerenders_the_summary() -> None:
     spec = ctx.runner.specs[0]
     assert spec["agent"] == "codex" and spec["model"] == "gpt-6-luna" and spec["effort"] == "low"
     assert spec["title"] == "Shallow wire mirror" and spec["base_sha"] == BASE
-    assert (
-        spec["repo"] == "abhirupghosh/neura-review"
-    )  # the review document's case, not the job's
+    assert spec["repo"] == "abhirupghosh/neura-review"  # the review document's case, not the job's
     assert [f["fingerprint"] for f in spec["findings"]] == ["0" * 16]  # only this run's findings
     assert "body" not in spec["findings"][0] and "fix_prompt" not in spec["findings"][0]
     assert ctx.runner.installations == [130437722]
 
 
 async def test_posting_off_stores_but_does_not_touch_github() -> None:
+    pytest.importorskip("neura_review.router.model_map")
     ctx = Ctx(Runner(Result("succeeded", narrative=_narrative())), posting_on=False)
     assert (await narrate.handle(ctx)).status == "succeeded"
     assert ctx.review_repo.stored and ctx.poster.calls == []
@@ -199,6 +199,7 @@ async def test_posting_off_stores_but_does_not_touch_github() -> None:
     ],
 )
 async def test_failures_store_nothing(result: Result, reason: str) -> None:
+    pytest.importorskip("neura_review.router.model_map")
     ctx = Ctx(Runner(result))
     res = await narrate.handle(ctx)
     assert res.status == "failed" and res.reason == reason
@@ -206,6 +207,7 @@ async def test_failures_store_nothing(result: Result, reason: str) -> None:
 
 
 async def test_store_refusal_before_migration_is_a_failure() -> None:
+    pytest.importorskip("neura_review.router.model_map")
     ctx = Ctx(
         Runner(Result("succeeded", narrative=_narrative())), review_repo=ReviewRepo(accept=False)
     )
@@ -239,6 +241,7 @@ def _review_ctx(**kw: Any) -> Ctx:
 
 
 async def test_enqueue_after_a_completed_run() -> None:
+    pytest.importorskip("neura_review.router.model_map")
     ctx = _review_ctx()
     job = await narrate.maybe_enqueue(ctx, run_id=RUN, status="degraded")
     assert job is not None and job["kind"] == "narrate" and job["run_id"] == RUN
@@ -287,6 +290,7 @@ def test_flag_is_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_a_newer_run_keeps_its_sticky_summary() -> None:
     """A narrate job that finishes after a newer run posted stores its narrative but never
     re-renders the sticky summary from the older run."""
+    pytest.importorskip("neura_review.router.model_map")
     newer = [{"id": "newer-run", "status": "completed"}, {"id": RUN, "status": "completed"}]
     ctx = Ctx(
         Runner(Result("succeeded", narrative=_narrative())), review_repo=ReviewRepo(runs=newer)
@@ -299,6 +303,7 @@ async def test_a_newer_run_keeps_its_sticky_summary() -> None:
 async def test_the_narrative_names_the_review_documents_run() -> None:
     """The narrative's run_id is review.json's; the database id still keys storage and the
     summary re-render."""
+    pytest.importorskip("neura_review.router.model_map")
     ext = "sr-2026-11-20-abc"
     ctx = Ctx(
         Runner(Result("succeeded", narrative=_narrative(run_id=ext))),
@@ -320,6 +325,7 @@ async def test_the_narrative_names_the_review_documents_run() -> None:
 async def test_a_review_posted_during_the_rerender_gets_its_summary_back() -> None:
     """A newer run that ingests and posts while this job's summary write is in flight may be
     overwritten by it; the job then re-renders the newest run's summary."""
+    pytest.importorskip("neura_review.router.model_map")
     ctx = Ctx(Runner(Result("succeeded", narrative=_narrative())))
 
     def newer_review_posts() -> None:
@@ -332,12 +338,14 @@ async def test_a_review_posted_during_the_rerender_gets_its_summary_back() -> No
 
 
 async def test_a_failing_summary_rerender_still_succeeds() -> None:
+    pytest.importorskip("neura_review.router.model_map")
     ctx = Ctx(Runner(Result("succeeded", narrative=_narrative())), poster=Poster(fail=True))
     res = await narrate.handle(ctx)
     assert res.status == "succeeded" and res.result["summary_skipped"] == "summary_failed"
 
 
 async def test_base_comes_from_the_review_document() -> None:
+    pytest.importorskip("neura_review.router.model_map")
     ctx = Ctx(
         Runner(Result("succeeded", narrative=_narrative())),
         review_repo=ReviewRepo(doc_base="c" * 40),
@@ -347,6 +355,7 @@ async def test_base_comes_from_the_review_document() -> None:
 
 
 async def test_older_narrate_jobs_are_superseded_even_at_the_same_head() -> None:
+    pytest.importorskip("neura_review.router.model_map")
     ctx = _review_ctx()
     first = await narrate.maybe_enqueue(ctx, run_id=RUN, status="completed")
     second = await narrate.maybe_enqueue(
@@ -360,6 +369,7 @@ async def test_older_narrate_jobs_are_superseded_even_at_the_same_head() -> None
 async def test_findings_come_from_the_runs_own_review_document() -> None:
     """A newer review re-seeing a finding moves its row's last_run_id; the narrator still gets
     every finding of the run it narrates, from that run's review document."""
+    pytest.importorskip("neura_review.router.model_map")
     doc_finding = {
         "id": "f-1",
         "fingerprint": "2" * 16,
@@ -396,6 +406,7 @@ async def test_findings_come_from_the_runs_own_review_document() -> None:
 async def test_a_recheck_during_the_rerender_is_not_undone() -> None:
     """A recheck that changes statuses while this job's write is in flight may land first; the
     settle re-render reads the new statuses after this job's write returned."""
+    pytest.importorskip("neura_review.router.model_map")
     ctx = Ctx(Runner(Result("succeeded", narrative=_narrative())))
     ctx.poster.statuses["f"] = "open"
 
@@ -413,6 +424,7 @@ async def test_a_reconciled_fingerprint_reads_its_rows_status(
 ) -> None:
     """The ingest can map a document finding onto an older row; the narrator then sees that
     row's status (here dismissed), not ``open``."""
+    pytest.importorskip("neura_review.router.model_map")
     from neura.reviews import rebase
 
     seen: list[Any] = []
@@ -456,6 +468,7 @@ class SeqRunner(Runner):
     "reason", ["rate_limited", "auth_failed", "codex_reauth_required", "agent_unsupported"]
 )
 async def test_a_plan_or_login_failure_runs_the_fallback_narrator_once(reason: str) -> None:
+    pytest.importorskip("neura_review.router.model_map")
     runner = SeqRunner(
         Result("failed", narrative=None, reason=reason),
         results=[
@@ -475,6 +488,7 @@ async def test_a_plan_or_login_failure_runs_the_fallback_narrator_once(reason: s
 
 @pytest.mark.parametrize("reason", ["budget", "timeout", "no_behavior_change", "sandbox_error"])
 async def test_a_failure_about_the_pr_does_not_run_the_fallback(reason: str) -> None:
+    pytest.importorskip("neura_review.router.model_map")
     runner = SeqRunner(
         Result("failed", narrative=None, reason=reason),
         results=[Result("failed", narrative=None, reason=reason)],
@@ -484,6 +498,7 @@ async def test_a_failure_about_the_pr_does_not_run_the_fallback(reason: str) -> 
 
 
 async def test_a_failed_fallback_fails_the_job_with_its_own_reason() -> None:
+    pytest.importorskip("neura_review.router.model_map")
     runner = SeqRunner(
         Result("failed", narrative=None, reason="rate_limited"),
         results=[
